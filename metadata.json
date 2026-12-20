@@ -1,0 +1,6 @@
+{
+  "name": "Gráfica PrimeIM",
+  "description": "Plataforma completa de gráfica online estilo FuturaIM com importação de tabela CSV, gestão de margens, catálogo com IA, painel administrativo e atendente virtual integrado ao WhatsApp via Evolution API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

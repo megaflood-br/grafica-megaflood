@@ -1,0 +1,734 @@
+import { useMemo, useState } from 'react';
+import {
+  Plus,
+  Search,
+  Pencil,
+  Trash2,
+  X,
+  Sparkles,
+  ImagePlus,
+  Upload,
+  Loader2,
+} from 'lucide-react';
+import type { MarginSettings, PriceTier, Product, ProductCategory } from '../../types';
+import { PRODUCT_CATEGORIES } from '../../types';
+import {
+  calculateSalePrice,
+  formatBRL,
+  getEffectiveMarginPercent,
+  getProductStartingPrice,
+} from '../../lib/pricing';
+import { ImageWithFallback } from '../ImageWithFallback';
+
+interface ProductsManagerProps {
+  products: Product[];
+  margins: MarginSettings;
+  authToken: string;
+  onProductsChange: (products: Product[]) => void;
+  onToast: (msg: string, type?: 'success' | 'error') => void;
+}
+
+function emptyProduct(): Product {
+  return {
+    id: '',
+    sku: '',
+    name: '',
+    category: 'Cartões de Visita',
+    shortDescription: '',
+    description: '',
+    imageUrl: '',
+    specs: {
+      paper: 'Couché 300g',
+      colors: '4x4 (Colorido Frente e Verso)',
+      finishing: 'Verniz UV Total Frente',
+      size: '9 x 5 cm',
+      productionDays: '2 dias úteis',
+    },
+    tiers: [
+      { quantity: 500, costPrice: 40 },
+      { quantity: 1000, costPrice: 55 },
+    ],
+    customMarginPercent: null,
+    featured: false,
+    active: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function ProductsManager({
+  products,
+  margins,
+  authToken,
+  onProductsChange,
+  onToast,
+}: ProductsManagerProps) {
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('Todos');
+  const [editing, setEditing] = useState<Product | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [genDescLoading, setGenDescLoading] = useState(false);
+  const [genImgLoading, setGenImgLoading] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return products.filter((p) => {
+      if (categoryFilter !== 'Todos' && p.category !== categoryFilter) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+      );
+    });
+  }, [products, search, categoryFilter]);
+
+  function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || !editing) return;
+    if (!file.type.startsWith('image/')) {
+      onToast('Selecione um arquivo de imagem válido (JPG, PNG ou WebP).', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 900;
+        const scale = Math.min(1, maxW / img.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+        setEditing((prev) => (prev ? { ...prev, imageUrl: dataUrl } : prev));
+        onToast('Imagem carregada e otimizada.');
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function handleGenerateDescription() {
+    if (!editing || !editing.name.trim()) {
+      onToast('Preencha o nome do produto antes de gerar a descrição.', 'error');
+      return;
+    }
+    setGenDescLoading(true);
+    try {
+      const res = await fetch('/api/ai/generate-description', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          name: editing.name,
+          category: editing.category,
+          paper: editing.specs.paper,
+          colors: editing.specs.colors,
+          finishing: editing.specs.finishing,
+          size: editing.specs.size,
+        }),
+      });
+      const json = (await res.json()) as {
+        shortDescription?: string;
+        description?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        onToast(json.error || 'Erro ao gerar descrição com IA.', 'error');
+        return;
+      }
+      setEditing((prev) =>
+        prev
+          ? {
+              ...prev,
+              shortDescription: json.shortDescription || prev.shortDescription,
+              description: json.description || prev.description,
+            }
+          : prev
+      );
+      onToast('Descrição comercial gerada com IA!');
+    } catch {
+      onToast('Erro de conexão ao gerar descrição.', 'error');
+    } finally {
+      setGenDescLoading(false);
+    }
+  }
+
+  async function handleGenerateImage() {
+    if (!editing || !editing.name.trim()) {
+      onToast('Preencha o nome do produto antes de gerar a foto.', 'error');
+      return;
+    }
+    setGenImgLoading(true);
+    try {
+      const res = await fetch('/api/ai/generate-product-image', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          name: editing.name,
+          category: editing.category,
+          paper: editing.specs.paper,
+          finishing: editing.specs.finishing,
+          size: editing.specs.size,
+        }),
+      });
+      const json = (await res.json()) as { imageUrl?: string; error?: string };
+      if (!res.ok || !json.imageUrl) {
+        onToast(json.error || 'Não foi possível gerar a foto com IA.', 'error');
+        return;
+      }
+      setEditing((prev) => (prev ? { ...prev, imageUrl: json.imageUrl! } : prev));
+      onToast('Foto de estúdio gerada com IA!');
+    } catch {
+      onToast('Erro de conexão ao gerar foto.', 'error');
+    } finally {
+      setGenImgLoading(false);
+    }
+  }
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    setSaving(true);
+    try {
+      const res = await fetch('/api/admin/products', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(editing),
+      });
+      const json = (await res.json()) as { products?: Product[]; error?: string };
+      if (!res.ok || !json.products) {
+        onToast(json.error || 'Erro ao salvar produto.', 'error');
+        return;
+      }
+      onProductsChange(json.products);
+      setEditing(null);
+      onToast('Produto salvo e publicado na vitrine!');
+    } catch {
+      onToast('Erro de rede ao salvar produto.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete(product: Product) {
+    if (!window.confirm(`Excluir "${product.name}" do catálogo?`)) return;
+    try {
+      const res = await fetch(`/api/admin/products/${encodeURIComponent(product.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const json = (await res.json()) as { products?: Product[]; error?: string };
+      if (!res.ok || !json.products) {
+        onToast(json.error || 'Erro ao excluir produto.', 'error');
+        return;
+      }
+      onProductsChange(json.products);
+      onToast('Produto removido.');
+    } catch {
+      onToast('Erro de conexão ao excluir.', 'error');
+    }
+  }
+
+  function updateTier(idx: number, patch: Partial<PriceTier>) {
+    setEditing((prev) => {
+      if (!prev) return prev;
+      const next = [...prev.tiers];
+      next[idx] = { ...next[idx], ...patch };
+      return { ...prev, tiers: next };
+    });
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-[#0B2D5B] font-display">Produtos e Catálogo</h2>
+          <p className="text-sm text-slate-600 mt-1">
+            Gerencie fotos, descrições detalhadas, categorias, custos FuturaIM e gere ativos com IA.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setEditing(emptyProduct())}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#FF5A1F] hover:bg-[#E04810] text-white text-sm font-semibold whitespace-nowrap shrink-0"
+        >
+          <Plus className="w-4 h-4" />
+          Novo produto
+        </button>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar por nome, SKU FuturaIM ou categoria..."
+            className="w-full bg-white border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-sm"
+          />
+        </div>
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700"
+        >
+          <option value="Todos">Todas as categorias</option>
+          {PRODUCT_CATEGORIES.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Products Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-[#F6F8FB] text-xs text-slate-500 border-b border-slate-200">
+              <tr>
+                <th className="py-3 px-4 font-semibold">Produto</th>
+                <th className="py-3 px-4 font-semibold">Categoria</th>
+                <th className="py-3 px-4 font-semibold text-right">Menor Custo</th>
+                <th className="py-3 px-4 font-semibold text-right">Margem</th>
+                <th className="py-3 px-4 font-semibold text-right">Venda (a partir)</th>
+                <th className="py-3 px-4 font-semibold">Status</th>
+                <th className="py-3 px-4 font-semibold text-right">Ações</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filtered.map((p) => {
+                const lowestCost = p.tiers.length ? Math.min(...p.tiers.map((t) => t.costPrice)) : 0;
+                const margin = getEffectiveMarginPercent(p, margins);
+                const startSale = getProductStartingPrice(p, margins);
+                return (
+                  <tr key={p.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4">
+                      <div className="flex items-center gap-3">
+                        <ImageWithFallback
+                          src={p.imageUrl}
+                          alt={p.name}
+                          category={p.category}
+                          className="w-14 h-10 rounded-md border border-slate-200 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[#0B2D5B] line-clamp-1">{p.name}</p>
+                          <p className="text-[11px] font-mono text-slate-500">
+                            {p.sku} · {p.tiers.length} tiragens
+                          </p>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">{p.category}</td>
+                    <td className="py-3 px-4 text-right tabular-nums text-slate-600">
+                      {formatBRL(lowestCost)}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums text-xs font-medium text-[#1351B4]">
+                      +{margin}%
+                      {p.customMarginPercent !== null ? ' (fixa)' : ''}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums font-bold text-[#FF5A1F]">
+                      {formatBRL(startSale)}
+                    </td>
+                    <td className="py-3 px-4 text-xs whitespace-nowrap">
+                      <span className={p.active ? 'text-[#16A34A] font-medium' : 'text-slate-400'}>
+                        {p.active ? 'Ativo' : 'Oculto'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setEditing(structuredClone(p))}
+                        className="p-1.5 rounded-md text-slate-600 hover:text-[#1351B4] hover:bg-blue-50 mr-1"
+                        aria-label={`Editar ${p.name}`}
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(p)}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-red-600 hover:bg-red-50"
+                        aria-label={`Excluir ${p.name}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Create / Edit Modal */}
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[1px]">
+          <form
+            onSubmit={handleSave}
+            className="bg-white w-full max-w-4xl max-h-[92vh] rounded-xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-lg font-bold text-[#0B2D5B] font-display">
+                {editing.id ? 'Editar Produto' : 'Novo Produto'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fechar editor"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+                {/* Image & AI Photo column */}
+                <div className="md:col-span-5 space-y-3">
+                  <label className="block text-xs font-semibold text-slate-700">Foto do produto</label>
+                  <ImageWithFallback
+                    src={editing.imageUrl}
+                    alt={editing.name || 'Prévia do produto'}
+                    category={editing.category}
+                    className="aspect-[4/3] w-full rounded-lg border border-slate-200"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="cursor-pointer inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700">
+                      <Upload className="w-3.5 h-3.5" />
+                      Subir foto
+                      <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleGenerateImage}
+                      disabled={genImgLoading}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#0B2D5B] hover:bg-[#1351B4] text-white text-xs font-semibold disabled:opacity-60"
+                    >
+                      {genImgLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ImagePlus className="w-3.5 h-3.5" />
+                      )}
+                      Gerar com IA
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={editing.imageUrl.startsWith('data:') ? '' : editing.imageUrl}
+                    onChange={(e) => setEditing({ ...editing, imageUrl: e.target.value })}
+                    placeholder="Ou cole a URL https:// da imagem"
+                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+
+                {/* Core fields */}
+                <div className="md:col-span-7 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Nome do produto</label>
+                      <input
+                        type="text"
+                        required
+                        value={editing.name}
+                        onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                        placeholder="Ex: Cartão de Visita Couché 300g"
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">SKU (CSV)</label>
+                      <input
+                        type="text"
+                        required
+                        value={editing.sku}
+                        onChange={(e) => setEditing({ ...editing, sku: e.target.value.toUpperCase() })}
+                        placeholder="FIM-CV-300"
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono uppercase"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Categoria</label>
+                      <select
+                        value={editing.category}
+                        onChange={(e) =>
+                          setEditing({ ...editing, category: e.target.value as ProductCategory })
+                        }
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                      >
+                        {PRODUCT_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Margem individual (%) — opcional
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        step={1}
+                        value={editing.customMarginPercent ?? ''}
+                        onChange={(e) =>
+                          setEditing({
+                            ...editing,
+                            customMarginPercent: e.target.value === '' ? null : Number(e.target.value),
+                          })
+                        }
+                        placeholder={`Padrão: ${getEffectiveMarginPercent({ ...editing, customMarginPercent: null }, margins)}%`}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-slate-700">Resumo curto (card da vitrine)</label>
+                      <button
+                        type="button"
+                        onClick={handleGenerateDescription}
+                        disabled={genDescLoading}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#1351B4] hover:underline disabled:opacity-60"
+                      >
+                        {genDescLoading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        Gerar textos com IA
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={editing.shortDescription}
+                      onChange={(e) => setEditing({ ...editing, shortDescription: e.target.value })}
+                      placeholder="Ex: Alto brilho na frente com ótimo custo por unidade."
+                      className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Descrição detalhada</label>
+                    <textarea
+                      rows={3}
+                      value={editing.description}
+                      onChange={(e) => setEditing({ ...editing, description: e.target.value })}
+                      placeholder="Descreva papel, cores, acabamentos e recomendações de uso..."
+                      className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-6 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={editing.active}
+                        onChange={(e) => setEditing({ ...editing, active: e.target.checked })}
+                      />
+                      Visível na vitrine
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={editing.featured}
+                        onChange={(e) => setEditing({ ...editing, featured: e.target.checked })}
+                      />
+                      Produto em destaque
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Technical Specs */}
+              <div className="pt-4 border-t border-slate-200">
+                <h4 className="text-xs font-bold text-[#0B2D5B] mb-3">Especificações técnicas</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Papel / Material</label>
+                    <input
+                      type="text"
+                      value={editing.specs.paper}
+                      onChange={(e) =>
+                        setEditing({ ...editing, specs: { ...editing.specs, paper: e.target.value } })
+                      }
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Cores</label>
+                    <input
+                      type="text"
+                      value={editing.specs.colors}
+                      onChange={(e) =>
+                        setEditing({ ...editing, specs: { ...editing.specs, colors: e.target.value } })
+                      }
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Acabamento</label>
+                    <input
+                      type="text"
+                      value={editing.specs.finishing}
+                      onChange={(e) =>
+                        setEditing({ ...editing, specs: { ...editing.specs, finishing: e.target.value } })
+                      }
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Tamanho</label>
+                    <input
+                      type="text"
+                      value={editing.specs.size}
+                      onChange={(e) =>
+                        setEditing({ ...editing, specs: { ...editing.specs, size: e.target.value } })
+                      }
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">Prazo</label>
+                    <input
+                      type="text"
+                      value={editing.specs.productionDays}
+                      onChange={(e) =>
+                        setEditing({
+                          ...editing,
+                          specs: { ...editing.specs, productionDays: e.target.value },
+                        })
+                      }
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Tiers Table */}
+              <div className="pt-4 border-t border-slate-200">
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="text-xs font-bold text-[#0B2D5B]">Tabela de Tiragens e Custos FuturaIM</h4>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditing({
+                        ...editing,
+                        tiers: [
+                          ...editing.tiers,
+                          {
+                            quantity: (editing.tiers[editing.tiers.length - 1]?.quantity || 500) * 2,
+                            costPrice: Math.round(
+                              (editing.tiers[editing.tiers.length - 1]?.costPrice || 50) * 1.6
+                            ),
+                          },
+                        ],
+                      })
+                    }
+                    className="text-xs font-semibold text-[#1351B4] hover:underline"
+                  >
+                    + Adicionar faixa
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {editing.tiers.map((t, idx) => {
+                    const effectiveMargin = getEffectiveMarginPercent(editing, margins);
+                    const salePreview = calculateSalePrice(
+                      t.costPrice,
+                      effectiveMargin,
+                      margins.fixedFeePerItem,
+                      margins.roundingMode
+                    );
+                    return (
+                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                        <div className="col-span-3">
+                          <input
+                            type="number"
+                            min={1}
+                            value={t.quantity}
+                            onChange={(e) => updateTier(idx, { quantity: Number(e.target.value) })}
+                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs tabular-nums"
+                            placeholder="Tiragem"
+                          />
+                        </div>
+                        <div className="col-span-4">
+                          <input
+                            type="number"
+                            min={0.01}
+                            step={0.01}
+                            value={t.costPrice}
+                            onChange={(e) => updateTier(idx, { costPrice: Number(e.target.value) })}
+                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs tabular-nums"
+                            placeholder="Custo FuturaIM (R$)"
+                          />
+                        </div>
+                        <div className="col-span-4 text-xs text-slate-600 tabular-nums">
+                          Venda: <strong className="text-[#FF5A1F]">{formatBRL(salePreview)}</strong> (+{effectiveMargin}%)
+                        </div>
+                        <div className="col-span-1 text-right">
+                          {editing.tiers.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditing({
+                                  ...editing,
+                                  tiers: editing.tiers.filter((_, i) => i !== idx),
+                                })
+                              }
+                              className="p-1 text-slate-400 hover:text-red-600"
+                              aria-label="Remover faixa"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 flex items-center justify-end gap-2 bg-[#F6F8FB]">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-5 py-2 rounded-lg bg-[#1351B4] hover:bg-[#0F4296] text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
+              >
+                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                Salvar produto
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
