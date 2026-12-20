@@ -95,6 +95,7 @@ export function Storefront({
   const [activeView, setActiveView] = useState<'catalog' | 'track'>('catalog');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Todos');
+  const [visibleCount, setVisibleCount] = useState(24);
 
   // Product configurator modal
   const [activeProduct, setActiveProduct] = useState<PublicProduct | null>(null);
@@ -573,6 +574,7 @@ export function Storefront({
                         value={searchQuery}
                         onChange={(e) => {
                           setSearchQuery(e.target.value);
+                          setVisibleCount(24);
                           if (e.target.value.length === 1) {
                             setSelectedCategory('Todos');
                           }
@@ -667,7 +669,10 @@ export function Storefront({
                     <button
                       key={cat}
                       type="button"
-                      onClick={() => setSelectedCategory(cat)}
+                      onClick={() => {
+                        setSelectedCategory(cat);
+                        setVisibleCount(24);
+                      }}
                       className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                         selectedCategory === cat
                           ? 'bg-[#0B2D5B] text-white'
@@ -698,8 +703,9 @@ export function Storefront({
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {filteredProducts.map((product) => {
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {filteredProducts.slice(0, visibleCount).map((product) => {
                     const lowest = product.tiers[0];
                     return (
                       <article
@@ -763,7 +769,23 @@ export function Storefront({
                       </article>
                     );
                   })}
-                </div>
+                  </div>
+                  {filteredProducts.length > visibleCount && (
+                    <div className="mt-8 text-center">
+                      <p className="text-xs text-slate-500 mb-3 tabular-nums">
+                        Exibindo {visibleCount.toLocaleString('pt-BR')} de{' '}
+                        {filteredProducts.length.toLocaleString('pt-BR')} produtos
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleCount((prev) => prev + 24)}
+                        className="px-6 py-2.5 rounded-lg border border-slate-300 bg-white hover:border-[#0B2D5B] text-[#0B2D5B] text-sm font-semibold transition-colors"
+                      >
+                        Carregar mais produtos
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </section>
 

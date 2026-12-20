@@ -1,5 +1,14 @@
-import { useState } from 'react';
-import { Upload, Download, CheckCircle2, FileSpreadsheet, Loader2, Save } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  Upload,
+  Download,
+  CheckCircle2,
+  FileSpreadsheet,
+  Loader2,
+  Save,
+  AlertTriangle,
+  RefreshCw,
+} from 'lucide-react';
 import type {
   CsvImportRecord,
   MarginSettings,
@@ -31,6 +40,12 @@ interface CsvMarginsManagerProps {
   onToast: (msg: string, type?: 'success' | 'error') => void;
 }
 
+type PreviewScope = 'all' | 'existing' | 'new';
+
+const IMPORT_BATCH_SIZE = 500;
+const LARGE_CSV_THRESHOLD = 500;
+const CONFIRM_NEW_THRESHOLD = 1000;
+
 export function CsvMarginsManager({
   products,
   margins,
@@ -44,21 +59,70 @@ export function CsvMarginsManager({
 
   const [parsedRows, setParsedRows] = useState<ParsedCsvRow[] | null>(null);
   const [previewFilter, setPreviewFilter] = useState('');
+  const [previewScope, setPreviewScope] = useState<PreviewScope>('all');
   const [filename, setFilename] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [skippedRows, setSkippedRows] = useState(0);
-  const [importing, setImporting] = useState(false);
 
-  const visiblePreviewRows = (parsedRows || []).filter((row) => {
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{
+    currentBatch: number;
+    totalBatches: number;
+    processedRows: number;
+    totalRows: number;
+    mode: 'update_only' | 'upsert';
+  } | null>(null);
+  const [confirmLargeImport, setConfirmLargeImport] = useState(false);
+
+  const existingSkuMap = useMemo(() => {
+    const map = new Map<string, Product>();
+    for (const p of products) {
+      map.set(p.sku.toUpperCase(), p);
+    }
+    return map;
+  }, [products]);
+
+  const scopeCounts = useMemo(() => {
+    if (!parsedRows) return { all: 0, existing: 0, created: 0 };
+    let existing = 0;
+    for (const row of parsedRows) {
+      if (existingSkuMap.has(row.sku)) existing++;
+    }
+    return {
+      all: parsedRows.length,
+      existing,
+      created: parsedRows.length - existing,
+    };
+  }, [parsedRows, existingSkuMap]);
+
+  const matchedExistingRows = useMemo(() => {
+    if (!parsedRows) return [];
+    return parsedRows.filter((row) => existingSkuMap.has(row.sku));
+  }, [parsedRows, existingSkuMap]);
+
+  const visiblePreviewRows = useMemo(() => {
+    if (!parsedRows) return [];
     const q = previewFilter.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      row.sku.toLowerCase().includes(q) ||
-      row.name.toLowerCase().includes(q) ||
-      row.category.toLowerCase().includes(q) ||
-      (row.paper || '').toLowerCase().includes(q)
-    );
-  });
+    return parsedRows.filter((row) => {
+      if (previewScope === 'existing' && !existingSkuMap.has(row.sku)) return false;
+      if (previewScope === 'new' && existingSkuMap.has(row.sku)) return false;
+      if (!q) return true;
+      return (
+        row.sku.toLowerCase().includes(q) ||
+        row.name.toLowerCase().includes(q) ||
+        row.category.toLowerCase().includes(q) ||
+        (row.paper || '').toLowerCase().includes(q)
+      );
+    });
+  }, [parsedRows, previewFilter, previewScope, existingSkuMap]);
+
+  const visibleNewSkuCount = useMemo(() => {
+    const seen = new Set<string>();
+    for (const row of visiblePreviewRows) {
+      if (!existingSkuMap.has(row.sku)) seen.add(row.sku);
+    }
+    return seen.size;
+  }, [visiblePreviewRows, existingSkuMap]);
 
   function handleDownloadSample() {
     const csv = '\uFEFF' + generateSampleFuturaCsv();
@@ -74,6 +138,7 @@ export function CsvMarginsManager({
   function processCsvContent(text: string, name: string) {
     setParseError(null);
     setPreviewFilter('');
+    setConfirmLargeImport(false);
     const res = parseFuturaCsv(text);
     if (res.error) {
       setParsedRows(null);
@@ -83,6 +148,13 @@ export function CsvMarginsManager({
     setFilename(name);
     setParsedRows(res.rows);
     setSkippedRows(res.skippedRows);
+    const hasMatches = res.rows.some((r) => existingSkuMap.has(r.sku));
+    // On massive master sheets, default view to existing matches if any exist
+    if (res.rows.length > LARGE_CSV_THRESHOLD && hasMatches) {
+      setPreviewScope('existing');
+    } else {
+      setPreviewScope('all');
+    }
   }
 
   function handleCsvUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -102,41 +174,129 @@ export function CsvMarginsManager({
     e.target.value = '';
   }
 
-  async function handleConfirmImport() {
-    const rowsToImport = visiblePreviewRows;
-    if (!rowsToImport || rowsToImport.length === 0) return;
+  async function runChunkedImport(rowsToImport: ParsedCsvRow[], mode: 'update_only' | 'upsert') {
+    if (rowsToImport.length === 0) return;
     setImporting(true);
+    setConfirmLargeImport(false);
+
+    const totalRows = rowsToImport.length;
+    const totalBatches = Math.max(1, Math.ceil(totalRows / IMPORT_BATCH_SIZE));
+    let accumulatedUpdated = 0;
+    let accumulatedCreated = 0;
+
+    setImportProgress({
+      currentBatch: 1,
+      totalBatches,
+      processedRows: 0,
+      totalRows,
+      mode,
+    });
+
     try {
-      const res = await fetch('/api/admin/csv-import', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ filename, rows: rowsToImport }),
-      });
-      const json = (await res.json()) as {
-        updatedProducts?: number;
-        createdProducts?: number;
-        products?: Product[];
-        csvImports?: CsvImportRecord[];
-        error?: string;
-      };
-      if (!res.ok || !json.products) {
-        onToast(json.error || 'Erro ao aplicar CSV.', 'error');
-        return;
+      let lastProducts: Product[] | undefined;
+      let lastCsvImports: CsvImportRecord[] | undefined;
+
+      for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
+        const start = batchIdx * IMPORT_BATCH_SIZE;
+        const end = Math.min(start + IMPORT_BATCH_SIZE, totalRows);
+        const chunk = rowsToImport.slice(start, end);
+        const isFinalBatch = batchIdx === totalBatches - 1;
+
+        setImportProgress({
+          currentBatch: batchIdx + 1,
+          totalBatches,
+          processedRows: start,
+          totalRows,
+          mode,
+        });
+
+        const res = await fetch('/api/admin/csv-import', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            filename,
+            mode,
+            isFinalBatch,
+            skipReturnProducts: !isFinalBatch,
+            totalRows,
+            accumulatedUpdated,
+            accumulatedCreated,
+            rows: chunk,
+          }),
+        });
+
+        let json: {
+          updatedProducts?: number;
+          createdProducts?: number;
+          products?: Product[];
+          csvImports?: CsvImportRecord[];
+          error?: string;
+        } = {};
+
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          json = (await res.json()) as typeof json;
+        } else {
+          if (res.status === 413) {
+            onToast('Lote recusado pelo servidor (limite de tamanho HTTP 413).', 'error');
+            return;
+          }
+          const rawText = await res.text();
+          onToast(
+            `Erro HTTP ${res.status} ao enviar lote ${batchIdx + 1}/${totalBatches}.${
+              rawText ? '' : ' Verifique se o servidor está rodando.'
+            }`,
+            'error'
+          );
+          return;
+        }
+
+        if (!res.ok) {
+          onToast(
+            json.error || `Erro HTTP ${res.status} no lote ${batchIdx + 1}/${totalBatches}.`,
+            'error'
+          );
+          return;
+        }
+
+        accumulatedUpdated += json.updatedProducts ?? 0;
+        accumulatedCreated += json.createdProducts ?? 0;
+        if (json.products) lastProducts = json.products;
+        if (json.csvImports) lastCsvImports = json.csvImports;
       }
-      onDataUpdated({ products: json.products, csvImports: json.csvImports });
+
+      if (lastProducts) {
+        onDataUpdated({ products: lastProducts, csvImports: lastCsvImports });
+      }
       setParsedRows(null);
       setPreviewFilter('');
+      setPreviewScope('all');
       onToast(
-        `Tabela atualizada: ${json.updatedProducts ?? 0} atualizados e ${json.createdProducts ?? 0} novos produtos.`
+        mode === 'update_only'
+          ? `Preços atualizados: ${accumulatedUpdated.toLocaleString('pt-BR')} produto(s) já cadastrado(s).`
+          : `Tabela aplicada: ${accumulatedUpdated.toLocaleString('pt-BR')} atualizado(s) e ${accumulatedCreated.toLocaleString('pt-BR')} novo(s).`
       );
     } catch {
-      onToast('Erro de rede ao importar planilha.', 'error');
+      onToast(
+        'Falha de conexão durante o envio dos lotes. Verifique se o servidor está acessível e tente novamente.',
+        'error'
+      );
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
+  }
+
+  function handleClickImportFiltered() {
+    if (visiblePreviewRows.length === 0 || importing) return;
+    if (visibleNewSkuCount > CONFIRM_NEW_THRESHOLD && !confirmLargeImport) {
+      setConfirmLargeImport(true);
+      return;
+    }
+    void runChunkedImport(visiblePreviewRows, 'upsert');
   }
 
   async function handleSaveMargins(e: React.FormEvent) {
@@ -226,40 +386,186 @@ export function CsvMarginsManager({
         {/* Diff Preview */}
         {parsedRows && (
           <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 bg-[#F6F8FB] border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-bold text-[#0B2D5B]">Prévia da importação: {filename}</p>
-                <p className="text-xs text-slate-500 tabular-nums">
-                  {visiblePreviewRows.length} de {parsedRows.length} linhas selecionadas
-                  {skippedRows > 0 ? ` (${skippedRows} ignoradas)` : ''}
-                </p>
+            {/* Large Master Sheet Banner */}
+            {parsedRows.length > LARGE_CSV_THRESHOLD && (
+              <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5 text-xs text-amber-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">
+                      Planilha completa detectada: {parsedRows.length.toLocaleString('pt-BR')} linhas válidas
+                    </p>
+                    <p className="text-amber-800 mt-0.5">
+                      Para manter a vitrine rápida, atualize apenas os{' '}
+                      <strong className="tabular-nums">{scopeCounts.existing.toLocaleString('pt-BR')}</strong>{' '}
+                      item(ns) já cadastrados ou filtre por nome/categoria antes de importar novos produtos. Os envios são feitos em lotes de {IMPORT_BATCH_SIZE} linhas.
+                    </p>
+                  </div>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="search"
-                  value={previewFilter}
-                  onChange={(e) => setPreviewFilter(e.target.value)}
-                  placeholder="Filtrar (ex: Cartão, Abadá)..."
-                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs w-48"
-                />
+            )}
+
+            <div className="px-4 py-3 bg-[#F6F8FB] border-b border-slate-200 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-[#0B2D5B]">Prévia da importação: {filename}</p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {visiblePreviewRows.length.toLocaleString('pt-BR')} de {parsedRows.length.toLocaleString('pt-BR')} linhas na visualização
+                    {skippedRows > 0 ? ` (${skippedRows.toLocaleString('pt-BR')} ignoradas)` : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="search"
+                    value={previewFilter}
+                    onChange={(e) => {
+                      setPreviewFilter(e.target.value);
+                      setConfirmLargeImport(false);
+                    }}
+                    placeholder="Filtrar (ex: Cartão, Abadá)..."
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs w-48"
+                  />
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => {
+                      setParsedRows(null);
+                      setConfirmLargeImport(false);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 disabled:opacity-50"
+                  >
+                    Cancelar
+                  </button>
+                  {matchedExistingRows.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void runChunkedImport(matchedExistingRows, 'update_only')}
+                      disabled={importing}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#1351B4] hover:bg-[#0F4296] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {importing && importProgress?.mode === 'update_only' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      Atualizar só existentes ({matchedExistingRows.length.toLocaleString('pt-BR')})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleClickImportFiltered}
+                    disabled={importing || visiblePreviewRows.length === 0}
+                    className="px-4 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {importing && importProgress?.mode === 'upsert' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
+                    Importar filtrados ({visiblePreviewRows.length.toLocaleString('pt-BR')})
+                  </button>
+                </div>
+              </div>
+
+              {/* Scope tabs */}
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setParsedRows(null)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700"
+                  onClick={() => {
+                    setPreviewScope('all');
+                    setConfirmLargeImport(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors tabular-nums ${
+                    previewScope === 'all'
+                      ? 'bg-[#0B2D5B] text-white'
+                      : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'
+                  }`}
                 >
-                  Cancelar
+                  Todos ({scopeCounts.all.toLocaleString('pt-BR')})
                 </button>
                 <button
                   type="button"
-                  onClick={handleConfirmImport}
-                  disabled={importing || visiblePreviewRows.length === 0}
-                  className="px-4 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                  onClick={() => {
+                    setPreviewScope('existing');
+                    setConfirmLargeImport(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors tabular-nums ${
+                    previewScope === 'existing'
+                      ? 'bg-[#1351B4] text-white'
+                      : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'
+                  }`}
                 >
-                  {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                  Importar {visiblePreviewRows.length} linhas
+                  Já no catálogo ({scopeCounts.existing.toLocaleString('pt-BR')})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewScope('new');
+                    setConfirmLargeImport(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors tabular-nums ${
+                    previewScope === 'new'
+                      ? 'bg-[#16A34A] text-white'
+                      : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'
+                  }`}
+                >
+                  Novos na planilha ({scopeCounts.created.toLocaleString('pt-BR')})
                 </button>
               </div>
+
+              {/* Progress bar during chunked upload */}
+              {importProgress && (
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#0B2D5B]">
+                      Enviando lote {importProgress.currentBatch} de {importProgress.totalBatches}...
+                    </span>
+                    <span className="text-slate-500 tabular-nums">
+                      {Math.round((importProgress.currentBatch / importProgress.totalBatches) * 100)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#1351B4] transition-all duration-200"
+                      style={{
+                        width: `${Math.max(
+                          6,
+                          Math.round((importProgress.currentBatch / importProgress.totalBatches) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Inline confirmation for adding >1,000 new products */}
+              {confirmLargeImport && !importing && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs text-red-900">
+                    Atenção: você está prestes a cadastrar{' '}
+                    <strong className="tabular-nums">{visibleNewSkuCount.toLocaleString('pt-BR')}</strong>{' '}
+                    novos produtos de uma vez. Isso pode deixar o arquivo de catálogo e o painel mais lentos. Deseja continuar mesmo assim?
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmLargeImport(false)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700"
+                    >
+                      Vou filtrar primeiro
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void runChunkedImport(visiblePreviewRows, 'upsert')}
+                      className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+                    >
+                      Confirmar e enviar lotes
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
+
             <div className="max-h-80 overflow-y-auto overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-white border-b border-slate-200 text-slate-500 sticky top-0">
@@ -275,7 +581,7 @@ export function CsvMarginsManager({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {visiblePreviewRows.slice(0, 150).map((row, idx) => {
-                    const existing = products.find((p) => p.sku.toUpperCase() === row.sku);
+                    const existing = existingSkuMap.get(row.sku);
                     const oldTier = existing?.tiers.find((t) => t.quantity === row.quantity);
                     const marginPct = existing
                       ? getEffectiveMarginPercent(existing, draftMargins)
@@ -320,9 +626,24 @@ export function CsvMarginsManager({
                   })}
                 </tbody>
               </table>
+              {visiblePreviewRows.length === 0 && (
+                <p className="text-center text-xs text-slate-500 py-6">
+                  Nenhuma linha encontrada com o filtro atual.
+                  {previewScope === 'existing' && scopeCounts.created > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewScope('all')}
+                      className="ml-1.5 text-[#1351B4] font-semibold hover:underline"
+                    >
+                      Ver todas as linhas
+                    </button>
+                  )}
+                </p>
+              )}
               {visiblePreviewRows.length > 150 && (
-                <p className="text-center text-[11px] text-slate-500 py-2 bg-[#F6F8FB] border-t border-slate-100">
-                  Exibindo as primeiras 150 linhas na prévia. Todas as {visiblePreviewRows.length} linhas filtradas serão importadas ao confirmar.
+                <p className="text-center text-[11px] text-slate-500 py-2 bg-[#F6F8FB] border-t border-slate-100 tabular-nums">
+                  Exibindo as primeiras 150 linhas na prévia. Todas as{' '}
+                  {visiblePreviewRows.length.toLocaleString('pt-BR')} linhas filtradas serão enviadas em lotes de {IMPORT_BATCH_SIZE} ao confirmar.
                 </p>
               )}
             </div>
@@ -445,12 +766,12 @@ export function CsvMarginsManager({
                 <tr key={imp.id}>
                   <td className="py-2.5 px-4 font-mono text-slate-800">{imp.filename}</td>
                   <td className="py-2.5 px-4 tabular-nums text-slate-600">{formatDateBR(imp.importedAt)}</td>
-                  <td className="py-2.5 px-4 text-right tabular-nums">{imp.totalRows}</td>
+                  <td className="py-2.5 px-4 text-right tabular-nums">{imp.totalRows.toLocaleString('pt-BR')}</td>
                   <td className="py-2.5 px-4 text-right tabular-nums text-[#1351B4] font-medium">
-                    {imp.updatedProducts}
+                    {imp.updatedProducts.toLocaleString('pt-BR')}
                   </td>
                   <td className="py-2.5 px-4 text-right tabular-nums text-[#16A34A] font-medium">
-                    {imp.createdProducts}
+                    {imp.createdProducts.toLocaleString('pt-BR')}
                   </td>
                 </tr>
               ))}

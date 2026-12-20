@@ -65,6 +65,7 @@ export function ProductsManager({
 }: ProductsManagerProps) {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('Todos');
+  const [visibleCount, setVisibleCount] = useState(60);
   const [editing, setEditing] = useState<Product | null>(null);
   const [saving, setSaving] = useState(false);
   const [genDescLoading, setGenDescLoading] = useState(false);
@@ -276,14 +277,20 @@ export function ProductsManager({
           <input
             type="search"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setVisibleCount(60);
+            }}
             placeholder="Buscar por nome, SKU FuturaIM ou categoria..."
             className="w-full bg-white border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-sm"
           />
         </div>
         <select
           value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
+          onChange={(e) => {
+            setCategoryFilter(e.target.value);
+            setVisibleCount(60);
+          }}
           className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700"
         >
           <option value="Todos">Todas as categorias</option>
@@ -311,7 +318,7 @@ export function ProductsManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map((p) => {
+              {filtered.slice(0, visibleCount).map((p) => {
                 const lowestCost = p.tiers.length ? Math.min(...p.tiers.map((t) => t.costPrice)) : 0;
                 const margin = getEffectiveMarginPercent(p, margins);
                 const startSale = getProductStartingPrice(p, margins);
@@ -385,6 +392,20 @@ export function ProductsManager({
             </tbody>
           </table>
         </div>
+        {filtered.length > visibleCount && (
+          <div className="px-4 py-3 bg-[#F6F8FB] border-t border-slate-200 flex items-center justify-between gap-3 text-xs">
+            <span className="text-slate-600 tabular-nums">
+              Exibindo {visibleCount.toLocaleString('pt-BR')} de {filtered.length.toLocaleString('pt-BR')} produtos
+            </span>
+            <button
+              type="button"
+              onClick={() => setVisibleCount((prev) => prev + 60)}
+              className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-[#0B2D5B]"
+            >
+              Mostrar mais 60
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Create / Edit Modal */}

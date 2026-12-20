@@ -305,6 +305,19 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({
+        error: 'Lote muito grande para um único envio. Tente importar em lotes menores ou filtre a planilha.',
+      });
+      return;
+    }
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Formato JSON inválido na requisição.' });
+      return;
+    }
+    next(err);
+  });
 
   // ── Public Endpoints ───────────────────────────────────────────────
   app.get('/api/health', (_req, res) => {
@@ -747,6 +760,12 @@ async function startServer() {
   app.post('/api/admin/csv-import', requireAdmin, (req, res) => {
     const body = req.body as {
       filename?: string;
+      mode?: 'update_only' | 'upsert';
+      isFinalBatch?: boolean;
+      skipReturnProducts?: boolean;
+      totalRows?: number;
+      accumulatedUpdated?: number;
+      accumulatedCreated?: number;
       rows?: Array<{
         sku: string;
         name: string;
@@ -764,8 +783,20 @@ async function startServer() {
       }>;
     };
 
-    if (!Array.isArray(body.rows) || body.rows.length === 0) {
+    const mode = body.mode === 'update_only' ? 'update_only' : 'upsert';
+    const isFinalBatch = body.isFinalBatch !== false;
+    const skipReturnProducts = Boolean(body.skipReturnProducts);
+    const incomingRows = Array.isArray(body.rows) ? body.rows : [];
+
+    if (incomingRows.length === 0 && !isFinalBatch) {
       res.status(400).json({ error: 'Nenhuma linha válida para importar.' });
+      return;
+    }
+
+    if (incomingRows.length > 5000) {
+      res.status(413).json({
+        error: 'Envie no máximo 5.000 linhas por lote. Use a importação em lotes pelo painel.',
+      });
       return;
     }
 
@@ -783,25 +814,54 @@ async function startServer() {
       }
     };
 
-    const grouped = new Map<string, typeof body.rows>();
-    for (const row of body.rows.slice(0, 5000)) {
+    const grouped = new Map<string, typeof incomingRows>();
+    for (const row of incomingRows) {
       const sku = String(row.sku || '').trim().toUpperCase();
       const cost = Number(row.costPrice);
       const qty = Math.max(1, Math.round(Number(row.quantity) || 1));
       if (!sku || !Number.isFinite(cost) || cost <= 0) continue;
-      const list = grouped.get(sku) || [];
-      list.push({ ...row, sku, quantity: qty, costPrice: Math.round(cost * 100) / 100 });
-      grouped.set(sku, list);
+      const list = grouped.get(sku);
+      const normalizedRow = { ...row, sku, quantity: qty, costPrice: Math.round(cost * 100) / 100 };
+      if (list) list.push(normalizedRow);
+      else grouped.set(sku, [normalizedRow]);
+    }
+
+    // Fast path: skip disk rewrite when an intermediate update_only batch has zero matching SKUs
+    if (grouped.size === 0 && !isFinalBatch) {
+      res.json({ updatedProducts: 0, createdProducts: 0 });
+      return;
+    }
+
+    if (mode === 'update_only' && !isFinalBatch) {
+      const current = getData();
+      const existingSkus = new Set(current.products.map((p) => p.sku.toUpperCase()));
+      let hasMatch = false;
+      for (const sku of grouped.keys()) {
+        if (existingSkus.has(sku)) {
+          hasMatch = true;
+          break;
+        }
+      }
+      if (!hasMatch) {
+        res.json({ updatedProducts: 0, createdProducts: 0 });
+        return;
+      }
     }
 
     const next = updateData((curr) => {
       const products = [...curr.products];
+      const skuIndexMap = new Map<string, number>();
+      for (let i = 0; i < products.length; i++) {
+        skuIndexMap.set(products[i].sku.toUpperCase(), i);
+      }
+
+      const newlyCreated: Product[] = [];
 
       for (const [sku, rows] of grouped.entries()) {
         const first = rows[0];
-        const idx = products.findIndex((p) => p.sku.toUpperCase() === sku);
+        const idx = skuIndexMap.get(sku);
 
-        if (idx >= 0) {
+        if (idx !== undefined) {
           const existing = products[idx];
           const tierMap = new Map<number, number>();
           for (const t of existing.tiers) tierMap.set(t.quantity, t.costPrice);
@@ -825,7 +885,7 @@ async function startServer() {
             updatedAt: nowIso,
           };
           updatedProducts++;
-        } else {
+        } else if (mode === 'upsert') {
           const tierMap = new Map<number, number>();
           for (const r of rows) tierMap.set(r.quantity, r.costPrice);
           const category = PRODUCT_CATEGORIES.includes(first.category)
@@ -833,7 +893,7 @@ async function startServer() {
             : 'Brindes e Embalagens';
           const cleanDesc = String(first.description || '').trim().slice(0, 1600);
           const cleanShort = String(first.shortDescription || cleanDesc || '').trim().slice(0, 160);
-          products.unshift({
+          newlyCreated.push({
             id: `prod-${crypto.randomUUID().slice(0, 8)}`,
             sku,
             name: String(first.name || sku).trim().slice(0, 140),
@@ -863,18 +923,31 @@ async function startServer() {
         }
       }
 
+      const finalProducts = newlyCreated.length > 0 ? [...newlyCreated, ...products] : products;
+
+      if (!isFinalBatch) {
+        return {
+          ...curr,
+          products: finalProducts,
+        };
+      }
+
+      const totalUpdated = (Number(body.accumulatedUpdated) || 0) + updatedProducts;
+      const totalCreated = (Number(body.accumulatedCreated) || 0) + createdProducts;
+      const totalRows = Math.max(incomingRows.length, Number(body.totalRows) || incomingRows.length);
+
       const record = {
         id: `imp-${crypto.randomUUID().slice(0, 8)}`,
         filename: String(body.filename || 'tabela_futuraim.csv').slice(0, 120),
         importedAt: nowIso,
-        totalRows: body.rows!.length,
-        updatedProducts,
-        createdProducts,
+        totalRows,
+        updatedProducts: totalUpdated,
+        createdProducts: totalCreated,
       };
 
       return {
         ...curr,
-        products,
+        products: finalProducts,
         csvImports: [record, ...curr.csvImports].slice(0, 30),
       };
     });
@@ -882,8 +955,8 @@ async function startServer() {
     res.json({
       updatedProducts,
       createdProducts,
-      products: next.products,
-      csvImports: next.csvImports,
+      ...(skipReturnProducts ? {} : { products: next.products }),
+      ...(isFinalBatch ? { csvImports: next.csvImports } : {}),
     });
   });
 
