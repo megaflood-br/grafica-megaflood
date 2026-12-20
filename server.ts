@@ -304,7 +304,7 @@ async function processWhatsAppTurn(params: {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   // ── Public Endpoints ───────────────────────────────────────────────
   app.get('/api/health', (_req, res) => {
@@ -683,6 +683,10 @@ async function startServer() {
           : null,
       featured: Boolean(body.featured),
       active: body.active !== false,
+      supplierUrl:
+        body.supplierUrl && /^https?:\/\//i.test(String(body.supplierUrl).trim())
+          ? String(body.supplierUrl).trim().slice(0, 500)
+          : undefined,
       updatedAt: new Date().toISOString(),
     };
 
@@ -749,11 +753,14 @@ async function startServer() {
         category: ProductCategory;
         quantity: number;
         costPrice: number;
+        description?: string;
+        shortDescription?: string;
         paper?: string;
         colors?: string;
         finishing?: string;
         size?: string;
         productionDays?: string;
+        supplierUrl?: string;
       }>;
     };
 
@@ -766,8 +773,18 @@ async function startServer() {
     let createdProducts = 0;
     const nowIso = new Date().toISOString();
 
+    const safeSupplierUrl = (raw?: string): string | undefined => {
+      if (!raw) return undefined;
+      try {
+        const u = new URL(raw.trim());
+        return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString().slice(0, 500) : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+
     const grouped = new Map<string, typeof body.rows>();
-    for (const row of body.rows) {
+    for (const row of body.rows.slice(0, 5000)) {
       const sku = String(row.sku || '').trim().toUpperCase();
       const cost = Number(row.costPrice);
       const qty = Math.max(1, Math.round(Number(row.quantity) || 1));
@@ -804,6 +821,7 @@ async function startServer() {
               size: first.size || existing.specs.size,
               productionDays: first.productionDays || existing.specs.productionDays,
             },
+            supplierUrl: safeSupplierUrl(first.supplierUrl) || existing.supplierUrl,
             updatedAt: nowIso,
           };
           updatedProducts++;
@@ -812,18 +830,22 @@ async function startServer() {
           for (const r of rows) tierMap.set(r.quantity, r.costPrice);
           const category = PRODUCT_CATEGORIES.includes(first.category)
             ? first.category
-            : 'Cartões de Visita';
+            : 'Brindes e Embalagens';
+          const cleanDesc = String(first.description || '').trim().slice(0, 1600);
+          const cleanShort = String(first.shortDescription || cleanDesc || '').trim().slice(0, 160);
           products.unshift({
             id: `prod-${crypto.randomUUID().slice(0, 8)}`,
             sku,
             name: String(first.name || sku).trim().slice(0, 140),
             category,
-            shortDescription: `Impresso importado da tabela FuturaIM (${sku}).`,
-            description: `${first.name || sku} disponível com produção sob demanda e acabamento profissional. Edite a descrição ou gere automaticamente com IA no painel de produtos.`,
+            shortDescription: cleanShort || `Impresso importado da tabela FuturaIM (${sku}).`,
+            description:
+              cleanDesc ||
+              `${first.name || sku} disponível com produção sob demanda e acabamento profissional. Edite a descrição ou gere automaticamente com IA no painel de produtos.`,
             imageUrl: '',
             specs: {
-              paper: first.paper || 'Couché',
-              colors: first.colors || '4x4',
+              paper: first.paper || 'Padrão FuturaIM',
+              colors: first.colors || '4x0',
               finishing: first.finishing || 'Padrão',
               size: first.size || 'Padrão',
               productionDays: first.productionDays || '3 dias úteis',
@@ -834,6 +856,7 @@ async function startServer() {
             customMarginPercent: null,
             featured: false,
             active: true,
+            supplierUrl: safeSupplierUrl(first.supplierUrl),
             updatedAt: nowIso,
           });
           createdProducts++;

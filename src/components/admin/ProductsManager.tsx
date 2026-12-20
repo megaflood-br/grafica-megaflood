@@ -9,6 +9,7 @@ import {
   ImagePlus,
   Upload,
   Loader2,
+  ExternalLink,
 } from 'lucide-react';
 import type { MarginSettings, PriceTier, Product, ProductCategory } from '../../types';
 import { PRODUCT_CATEGORIES } from '../../types';
@@ -349,6 +350,18 @@ export function ProductsManager({
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
+                      {p.supplierUrl && (
+                        <a
+                          href={p.supplierUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex p-1.5 rounded-md text-slate-500 hover:text-[#1351B4] hover:bg-blue-50 mr-1"
+                          title="Abrir produto na FuturaIM"
+                          aria-label={`Abrir ${p.name} na FuturaIM`}
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => setEditing(structuredClone(p))}
@@ -538,23 +551,38 @@ export function ProductsManager({
                     />
                   </div>
 
-                  <div className="flex items-center gap-6 pt-1">
-                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={editing.active}
-                        onChange={(e) => setEditing({ ...editing, active: e.target.checked })}
-                      />
-                      Visível na vitrine
+                  <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+                    <div className="flex items-center gap-6">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={editing.active}
+                          onChange={(e) => setEditing({ ...editing, active: e.target.checked })}
+                        />
+                        Visível na vitrine
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={editing.featured}
+                          onChange={(e) => setEditing({ ...editing, featured: e.target.checked })}
+                        />
+                        Produto em destaque
+                      </label>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Link do fornecedor FuturaIM (visível só no Admin)
                     </label>
-                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={editing.featured}
-                        onChange={(e) => setEditing({ ...editing, featured: e.target.checked })}
-                      />
-                      Produto em destaque
-                    </label>
+                    <input
+                      type="url"
+                      value={editing.supplierUrl || ''}
+                      onChange={(e) => setEditing({ ...editing, supplierUrl: e.target.value })}
+                      placeholder="https://www.futuraim.com.br/produto/..."
+                      className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700"
+                    />
                   </div>
                 </div>
               </div>

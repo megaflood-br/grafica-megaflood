@@ -43,10 +43,22 @@ export function CsvMarginsManager({
   const [savingMargins, setSavingMargins] = useState(false);
 
   const [parsedRows, setParsedRows] = useState<ParsedCsvRow[] | null>(null);
+  const [previewFilter, setPreviewFilter] = useState('');
   const [filename, setFilename] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [skippedRows, setSkippedRows] = useState(0);
   const [importing, setImporting] = useState(false);
+
+  const visiblePreviewRows = (parsedRows || []).filter((row) => {
+    const q = previewFilter.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      row.sku.toLowerCase().includes(q) ||
+      row.name.toLowerCase().includes(q) ||
+      row.category.toLowerCase().includes(q) ||
+      (row.paper || '').toLowerCase().includes(q)
+    );
+  });
 
   function handleDownloadSample() {
     const csv = '\uFEFF' + generateSampleFuturaCsv();
@@ -61,6 +73,7 @@ export function CsvMarginsManager({
 
   function processCsvContent(text: string, name: string) {
     setParseError(null);
+    setPreviewFilter('');
     const res = parseFuturaCsv(text);
     if (res.error) {
       setParsedRows(null);
@@ -76,13 +89,22 @@ export function CsvMarginsManager({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => processCsvContent(String(reader.result || ''), file.name);
-    reader.readAsText(file, 'utf-8');
+    reader.onload = () => {
+      const buf = reader.result as ArrayBuffer;
+      let text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+      // Fallback for Brazilian Excel exports saved in Windows-1252 / ISO-8859-1
+      if (text.includes('\uFFFD')) {
+        text = new TextDecoder('windows-1252').decode(buf);
+      }
+      processCsvContent(text, file.name);
+    };
+    reader.readAsArrayBuffer(file);
     e.target.value = '';
   }
 
   async function handleConfirmImport() {
-    if (!parsedRows || parsedRows.length === 0) return;
+    const rowsToImport = visiblePreviewRows;
+    if (!rowsToImport || rowsToImport.length === 0) return;
     setImporting(true);
     try {
       const res = await fetch('/api/admin/csv-import', {
@@ -91,7 +113,7 @@ export function CsvMarginsManager({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ filename, rows: parsedRows }),
+        body: JSON.stringify({ filename, rows: rowsToImport }),
       });
       const json = (await res.json()) as {
         updatedProducts?: number;
@@ -106,6 +128,7 @@ export function CsvMarginsManager({
       }
       onDataUpdated({ products: json.products, csvImports: json.csvImports });
       setParsedRows(null);
+      setPreviewFilter('');
       onToast(
         `Tabela atualizada: ${json.updatedProducts ?? 0} atualizados e ${json.createdProducts ?? 0} novos produtos.`
       );
@@ -159,7 +182,7 @@ export function CsvMarginsManager({
             <div>
               <h3 className="text-sm font-bold text-[#0B2D5B]">Importar planilha de preços (.csv)</h3>
               <p className="text-xs text-slate-500">
-                Aceita separador ponto e vírgula (;) ou vírgula (,), formato R$ e vírgula decimal.
+                Compatível direto com a tabela da FuturaIM (ponto e vírgula, vírgula ou tabulação, UTF-8 ou Excel Windows-1252).
               </p>
             </div>
           </div>
@@ -189,9 +212,9 @@ export function CsvMarginsManager({
             Clique para selecionar o arquivo CSV da FuturaIM
           </p>
           <p className="text-xs text-slate-500 mt-1">
-            Colunas esperadas: codigo; produto; categoria; tiragem; preco_custo (opcional: papel, cores, acabamento, tamanho, prazo)
+            Colunas FuturaIM: Código do produto · Produto · Especificação · Preço no site · Preço por · Link
           </p>
-          <input type="file" accept=".csv,text/csv" onChange={handleCsvUpload} className="hidden" />
+          <input type="file" accept=".csv,.txt,text/csv" onChange={handleCsvUpload} className="hidden" />
         </label>
 
         {parseError && (
@@ -203,15 +226,22 @@ export function CsvMarginsManager({
         {/* Diff Preview */}
         {parsedRows && (
           <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 bg-[#F6F8FB] border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="px-4 py-3 bg-[#F6F8FB] border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <p className="text-xs font-bold text-[#0B2D5B]">Prévia da importação: {filename}</p>
                 <p className="text-xs text-slate-500 tabular-nums">
-                  {parsedRows.length} linhas válidas prontas para aplicar
+                  {visiblePreviewRows.length} de {parsedRows.length} linhas selecionadas
                   {skippedRows > 0 ? ` (${skippedRows} ignoradas)` : ''}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  value={previewFilter}
+                  onChange={(e) => setPreviewFilter(e.target.value)}
+                  placeholder="Filtrar (ex: Cartão, Abadá)..."
+                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs w-48"
+                />
                 <button
                   type="button"
                   onClick={() => setParsedRows(null)}
@@ -222,28 +252,29 @@ export function CsvMarginsManager({
                 <button
                   type="button"
                   onClick={handleConfirmImport}
-                  disabled={importing}
+                  disabled={importing || visiblePreviewRows.length === 0}
                   className="px-4 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
                 >
                   {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                  Confirmar e atualizar vitrine
+                  Importar {visiblePreviewRows.length} linhas
                 </button>
               </div>
             </div>
-            <div className="max-h-72 overflow-y-auto overflow-x-auto">
+            <div className="max-h-80 overflow-y-auto overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-white border-b border-slate-200 text-slate-500 sticky top-0">
                   <tr>
                     <th className="py-2 px-3 font-semibold">Ação</th>
-                    <th className="py-2 px-3 font-semibold">SKU / Produto</th>
-                    <th className="py-2 px-3 font-semibold text-right">Tiragem</th>
+                    <th className="py-2 px-3 font-semibold">Código / Produto</th>
+                    <th className="py-2 px-3 font-semibold">Categoria</th>
+                    <th className="py-2 px-3 font-semibold text-right">Qtd</th>
                     <th className="py-2 px-3 font-semibold text-right">Custo Atual</th>
-                    <th className="py-2 px-3 font-semibold text-right">Novo Custo</th>
-                    <th className="py-2 px-3 font-semibold text-right">Novo Preço Venda</th>
+                    <th className="py-2 px-3 font-semibold text-right">Preço Site</th>
+                    <th className="py-2 px-3 font-semibold text-right">Venda (c/ margem)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {parsedRows.map((row, idx) => {
+                  {visiblePreviewRows.slice(0, 150).map((row, idx) => {
                     const existing = products.find((p) => p.sku.toUpperCase() === row.sku);
                     const oldTier = existing?.tiers.find((t) => t.quantity === row.quantity);
                     const marginPct = existing
@@ -264,10 +295,16 @@ export function CsvMarginsManager({
                             <span className="text-[#16A34A]">Novo</span>
                           )}
                         </td>
-                        <td className="py-2 px-3">
+                        <td className="py-2 px-3 min-w-[220px]">
                           <span className="font-mono text-slate-500 mr-1.5">{row.sku}</span>
                           <span className="text-slate-900">{row.name}</span>
+                          {row.size || row.paper ? (
+                            <p className="text-[11px] text-slate-400 truncate max-w-[320px]">
+                              {[row.size, row.paper, row.colors].filter(Boolean).join(' · ')}
+                            </p>
+                          ) : null}
                         </td>
+                        <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{row.category}</td>
                         <td className="py-2 px-3 text-right tabular-nums">{row.quantity}</td>
                         <td className="py-2 px-3 text-right tabular-nums text-slate-500">
                           {oldTier ? formatBRL(oldTier.costPrice) : '—'}
@@ -283,6 +320,11 @@ export function CsvMarginsManager({
                   })}
                 </tbody>
               </table>
+              {visiblePreviewRows.length > 150 && (
+                <p className="text-center text-[11px] text-slate-500 py-2 bg-[#F6F8FB] border-t border-slate-100">
+                  Exibindo as primeiras 150 linhas na prévia. Todas as {visiblePreviewRows.length} linhas filtradas serão importadas ao confirmar.
+                </p>
+              )}
             </div>
           </div>
         )}

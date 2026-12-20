@@ -106,11 +106,14 @@ export interface ParsedCsvRow {
   category: ProductCategory;
   quantity: number;
   costPrice: number;
+  description?: string;
+  shortDescription?: string;
   paper?: string;
   colors?: string;
   finishing?: string;
   size?: string;
   productionDays?: string;
+  supplierUrl?: string;
 }
 
 function splitCsvLine(line: string, delimiter: string): string[] {
@@ -147,24 +150,171 @@ function normalizeHeader(h: string): string {
 
 function inferCategory(raw: string): ProductCategory {
   const norm = normalizeHeader(raw);
-  if (norm.includes('cartao') || norm.includes('visita')) return 'Cartões de Visita';
-  if (norm.includes('panfleto') || norm.includes('folder') || norm.includes('flyer') || norm.includes('folheto')) {
+  if (norm.includes('cartao') || norm.includes('visita') || norm.includes('fidelidade')) {
+    return 'Cartões de Visita';
+  }
+  if (
+    norm.includes('panfleto') ||
+    norm.includes('folder') ||
+    norm.includes('flyer') ||
+    norm.includes('folheto') ||
+    norm.includes('cartaz') ||
+    norm.includes('cardapio') ||
+    norm.includes('catalogo') ||
+    norm.includes('revista') ||
+    norm.includes('encarte')
+  ) {
     return 'Panfletos e Folders';
   }
-  if (norm.includes('adesivo') || norm.includes('rotulo') || norm.includes('etiqueta') || norm.includes('vinil')) {
+  if (
+    norm.includes('adesivo') ||
+    norm.includes('rotulo') ||
+    norm.includes('etiqueta') ||
+    norm.includes('vinil') ||
+    norm.includes('ima')
+  ) {
     return 'Adesivos e Rótulos';
   }
-  if (norm.includes('banner') || norm.includes('lona') || norm.includes('faixa') || norm.includes('rollup')) {
+  if (
+    norm.includes('banner') ||
+    norm.includes('lona') ||
+    norm.includes('faixa') ||
+    norm.includes('rollup') ||
+    norm.includes('windbanner') ||
+    norm.includes('backdrop') ||
+    norm.includes('placa') ||
+    norm.includes('totem')
+  ) {
     return 'Banners e Lonas';
   }
-  if (norm.includes('papelaria') || norm.includes('timbrado') || norm.includes('envelope') || norm.includes('pasta') || norm.includes('bloco') || norm.includes('caderno')) {
+  if (
+    norm.includes('papelaria') ||
+    norm.includes('timbrado') ||
+    norm.includes('envelope') ||
+    norm.includes('pasta') ||
+    norm.includes('bloco') ||
+    norm.includes('caderno') ||
+    norm.includes('receituario') ||
+    norm.includes('agenda') ||
+    norm.includes('calendario') ||
+    norm.includes('cracha') ||
+    norm.includes('certificado')
+  ) {
     return 'Papelaria Corporativa';
   }
-  if (norm.includes('brinde') || norm.includes('embalagem') || norm.includes('sacola') || norm.includes('caneca') || norm.includes('tag') || norm.includes('caixa')) {
+  if (
+    norm.includes('brinde') ||
+    norm.includes('embalagem') ||
+    norm.includes('sacola') ||
+    norm.includes('caneca') ||
+    norm.includes('tag') ||
+    norm.includes('caixa') ||
+    norm.includes('abada') ||
+    norm.includes('camiseta') ||
+    norm.includes('uniforme') ||
+    norm.includes('ecobag') ||
+    norm.includes('chaveiro') ||
+    norm.includes('copo') ||
+    norm.includes('bone') ||
+    norm.includes('mochila')
+  ) {
     return 'Brindes e Embalagens';
   }
   const exact = PRODUCT_CATEGORIES.find((c) => normalizeHeader(c) === norm);
-  return exact ?? 'Cartões de Visita';
+  return exact ?? 'Brindes e Embalagens';
+}
+
+function parseSpecification(spec: string): {
+  specQty?: number;
+  variantTitle?: string;
+  size?: string;
+  paper?: string;
+  colors?: string;
+  finishing?: string;
+} {
+  const clean = spec.trim();
+  if (!clean) return {};
+
+  const parts = clean.split(/\s+-\s+/).map((s) => s.trim()).filter(Boolean);
+  let variantTitle = parts[0] || '';
+  let specQty: number | undefined;
+
+  const qtyMatch = variantTitle.match(/^([\d.]+)\s+(.+)$/);
+  if (qtyMatch) {
+    const parsedQty = parseInt(qtyMatch[1].replace(/\./g, ''), 10);
+    if (Number.isFinite(parsedQty) && parsedQty > 0) {
+      specQty = parsedQty;
+      variantTitle = qtyMatch[2].trim();
+    }
+  }
+
+  let size: string | undefined;
+  let paper: string | undefined;
+  let colors: string | undefined;
+  const finishParts: string[] = [];
+
+  for (let i = 1; i < parts.length; i++) {
+    const seg = parts[i];
+    const segNorm = normalizeHeader(seg);
+
+    // Ex: "4x0", "4x4", "4x1", "1x0", "1x1"
+    if (/^\d\s*x\s*\d$/i.test(seg) || segNorm === 'semimpressao') {
+      colors = seg;
+      continue;
+    }
+
+    // Ex: "370x320mm em Tecido Active Ice UV 50+" or "90x50mm em Couché 300g"
+    const sizeEmMatch = seg.match(/^(.+?(?:mm|cm|m|pol))\s+em\s+(.+)$/i);
+    if (sizeEmMatch) {
+      if (!size) size = sizeEmMatch[1].trim();
+      if (!paper) paper = sizeEmMatch[2].trim();
+      continue;
+    }
+
+    // Ex: "370x320mm" or "21x29,7cm"
+    if (!size && /\d+(?:[.,]\d+)?\s*x\s*\d+(?:[.,]\d+)?\s*(?:mm|cm|m)/i.test(seg)) {
+      size = seg;
+      continue;
+    }
+
+    // Ex: "em Papel Couché 300g"
+    const emOnly = seg.match(/^em\s+(.+)$/i);
+    if (emOnly && !paper) {
+      paper = emOnly[1].trim();
+      continue;
+    }
+
+    finishParts.push(seg);
+  }
+
+  return {
+    specQty,
+    variantTitle: variantTitle || undefined,
+    size,
+    paper,
+    colors,
+    finishing: finishParts.length ? finishParts.join(' · ') : undefined,
+  };
+}
+
+function extractQuantityFromText(raw: string): number {
+  if (!raw) return 0;
+  const match = raw.match(/([\d.]+)/);
+  if (!match) return 0;
+  const n = parseInt(match[1].replace(/\./g, ''), 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function safeHttpUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 export interface CsvParseResult {
@@ -197,21 +347,38 @@ export function parseFuturaCsv(content: string): CsvParseResult {
   }
 
   const firstLine = lines[0];
+  const tabCount = (firstLine.match(/\t/g) || []).length;
   const semicolonCount = (firstLine.match(/;/g) || []).length;
   const commaCount = (firstLine.match(/,/g) || []).length;
-  const delimiter = semicolonCount >= commaCount ? ';' : ',';
+  const delimiter =
+    tabCount >= semicolonCount && tabCount >= commaCount && tabCount > 0
+      ? '\t'
+      : semicolonCount >= commaCount
+      ? ';'
+      : ',';
 
   const headers = splitCsvLine(firstLine, delimiter);
   const normHeaders = headers.map(normalizeHeader);
 
-  const findCol = (candidates: string[]): number =>
-    normHeaders.findIndex((h) => candidates.some((c) => h === c || h.includes(c)));
+  const findCol = (candidates: string[], exclude: string[] = []): number =>
+    normHeaders.findIndex(
+      (h) =>
+        !exclude.some((ex) => h.includes(ex)) &&
+        candidates.some((c) => h === c || h.includes(c))
+    );
 
-  const skuIdx = findCol(['codigo', 'sku', 'cod', 'ref', 'id']);
-  const nameIdx = findCol(['produto', 'nome', 'descricao', 'titulo', 'item']);
+  // Supports real FuturaIM columns:
+  // "Código do produto" | "Produto" | "Especificação" | "Preço no site" | "Preço por" | "Link"
+  const skuIdx = findCol(['codigodoproduto', 'codigo', 'sku', 'cod', 'ref']);
+  const nameIdx = findCol(['produto', 'nome', 'titulo', 'item'], ['codigo', 'link', 'url']);
+  const specIdx = findCol(['especificacao', 'descricao', 'detalhe', 'variacao']);
   const catIdx = findCol(['categoria', 'linha', 'grupo', 'departamento']);
-  const qtyIdx = findCol(['tiragem', 'quantidade', 'qtd', 'unidades', 'qty']);
-  const priceIdx = findCol(['precocusto', 'custo', 'valorcusto', 'preco', 'valor', 'price', 'total']);
+  const qtyIdx = findCol(['precopor', 'tiragem', 'quantidade', 'qtd', 'unidades', 'qty', 'porunidade']);
+  const priceIdx = findCol(
+    ['preconosite', 'precocusto', 'valorcusto', 'preco', 'valor', 'price', 'total'],
+    ['precopor', 'porunidade']
+  );
+  const linkIdx = findCol(['link', 'url', 'endereco']);
   const paperIdx = findCol(['papel', 'material', 'substrato', 'gramatura']);
   const colorsIdx = findCol(['cores', 'cor', 'impressao']);
   const finishIdx = findCol(['acabamento', 'verniz', 'cobertura', 'laminacao']);
@@ -225,7 +392,7 @@ export function parseFuturaCsv(content: string): CsvParseResult {
       rows: [],
       skippedRows: 0,
       error:
-        'Não encontramos as colunas obrigatórias. Use cabeçalhos como: codigo;produto;categoria;tiragem;preco_custo',
+        'Não encontramos as colunas obrigatórias. Use o modelo FuturaIM (Código do produto; Produto; Especificação; Preço no site; Preço por; Link) ou codigo;produto;categoria;tiragem;preco_custo.',
     };
   }
 
@@ -241,28 +408,58 @@ export function parseFuturaCsv(content: string): CsvParseResult {
       continue;
     }
 
-    const name = (nameIdx >= 0 ? cols[nameIdx] : '') || (skuIdx >= 0 ? cols[skuIdx] : '');
-    const sku = (skuIdx >= 0 ? cols[skuIdx] : '') || name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 16);
-    if (!name || !sku) {
+    const baseProductName = (nameIdx >= 0 ? cols[nameIdx] : '') || '';
+    const rawSpec = specIdx >= 0 ? cols[specIdx] || '' : '';
+    const parsedSpec = parseSpecification(rawSpec);
+
+    const rawSku = skuIdx >= 0 ? cols[skuIdx] : '';
+    const sku =
+      (rawSku || baseProductName.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 18)).trim().toUpperCase();
+    if (!sku || (!baseProductName && !rawSpec)) {
       skippedRows++;
       continue;
     }
 
-    const rawQty = qtyIdx >= 0 ? cols[qtyIdx] : '1000';
-    const qtyNum = Math.max(1, Math.round(parseBrazilianNumber(rawQty) || 1));
-    const category = inferCategory(catIdx >= 0 ? cols[catIdx] : name);
+    // Build readable unique name when FuturaIM shares the same Produto name across variants
+    let displayName = baseProductName.trim() || parsedSpec.variantTitle || sku;
+    if (baseProductName && parsedSpec.variantTitle) {
+      const sizeTag = parsedSpec.finishing?.match(/Tamanho\s+[A-Z0-9]+/i)?.[0];
+      const baseNorm = normalizeHeader(baseProductName);
+      const varNorm = normalizeHeader(parsedSpec.variantTitle);
+      if (!varNorm.includes(baseNorm) && !baseNorm.includes(varNorm)) {
+        displayName = `${baseProductName.trim()} — ${parsedSpec.variantTitle}`;
+      } else if (parsedSpec.variantTitle.length > baseProductName.trim().length) {
+        displayName = parsedSpec.variantTitle;
+      }
+      if (sizeTag && !normalizeHeader(displayName).includes(normalizeHeader(sizeTag))) {
+        displayName = `${displayName} (${sizeTag.replace(/^Tamanho\s+/i, 'Tam. ')})`;
+      }
+    }
+
+    const rawQty = qtyIdx >= 0 ? cols[qtyIdx] : '';
+    const qtyNum =
+      extractQuantityFromText(rawQty) ||
+      parsedSpec.specQty ||
+      1;
+
+    const category = inferCategory(
+      catIdx >= 0 && cols[catIdx] ? cols[catIdx] : `${baseProductName} ${rawSpec}`
+    );
 
     rows.push({
-      sku: sku.trim().toUpperCase(),
-      name: name.trim(),
+      sku,
+      name: displayName.slice(0, 140),
       category,
-      quantity: qtyNum,
+      quantity: Math.max(1, qtyNum),
       costPrice: Math.round(costPrice * 100) / 100,
-      paper: paperIdx >= 0 ? cols[paperIdx] : undefined,
-      colors: colorsIdx >= 0 ? cols[colorsIdx] : undefined,
-      finishing: finishIdx >= 0 ? cols[finishIdx] : undefined,
-      size: sizeIdx >= 0 ? cols[sizeIdx] : undefined,
+      shortDescription: rawSpec ? rawSpec.slice(0, 140) : undefined,
+      description: rawSpec || undefined,
+      paper: (paperIdx >= 0 && cols[paperIdx]) || parsedSpec.paper,
+      colors: (colorsIdx >= 0 && cols[colorsIdx]) || parsedSpec.colors,
+      finishing: (finishIdx >= 0 && cols[finishIdx]) || parsedSpec.finishing,
+      size: (sizeIdx >= 0 && cols[sizeIdx]) || parsedSpec.size,
       productionDays: daysIdx >= 0 ? cols[daysIdx] : undefined,
+      supplierUrl: linkIdx >= 0 ? safeHttpUrl(cols[linkIdx]) : undefined,
     });
   }
 
@@ -291,21 +488,12 @@ export function sanitizeCsvCell(value: string | number | null | undefined): stri
 
 export function generateSampleFuturaCsv(): string {
   return [
-    'codigo;produto;categoria;tiragem;preco_custo;papel;cores;acabamento;tamanho;prazo',
-    'FIM-CV-UV300;Cartão de Visita Couché 300g UV Total Frente;Cartões de Visita;250;29,90;Couché 300g;4x4;UV Total Frente;9x5 cm;2 dias úteis',
-    'FIM-CV-UV300;Cartão de Visita Couché 300g UV Total Frente;Cartões de Visita;500;38,50;Couché 300g;4x4;UV Total Frente;9x5 cm;2 dias úteis',
-    'FIM-CV-UV300;Cartão de Visita Couché 300g UV Total Frente;Cartões de Visita;1000;47,90;Couché 300g;4x4;UV Total Frente;9x5 cm;2 dias úteis',
-    'FIM-CV-UV300;Cartão de Visita Couché 300g UV Total Frente;Cartões de Visita;2500;99,00;Couché 300g;4x4;UV Total Frente;9x5 cm;3 dias úteis',
-    'FIM-FL-A5;Panfleto A5 Couché 115g 4x4;Panfletos e Folders;1000;89,90;Couché Brilho 115g;4x4;Sem Verniz;14,8x21 cm;2 dias úteis',
-    'FIM-FL-A5;Panfleto A5 Couché 115g 4x4;Panfletos e Folders;2500;134,50;Couché Brilho 115g;4x4;Sem Verniz;14,8x21 cm;3 dias úteis',
-    'FIM-FL-A5;Panfleto A5 Couché 115g 4x4;Panfletos e Folders;5000;189,00;Couché Brilho 115g;4x4;Sem Verniz;14,8x21 cm;3 dias úteis',
-    'FIM-AD-VIN5;Adesivo Vinil Brilho Corte Especial 5x5cm;Adesivos e Rótulos;250;52,00;Vinil Brilho 100g;4x0;Meio Corte;5x5 cm;3 dias úteis',
-    'FIM-AD-VIN5;Adesivo Vinil Brilho Corte Especial 5x5cm;Adesivos e Rótulos;500;79,00;Vinil Brilho 100g;4x0;Meio Corte;5x5 cm;3 dias úteis',
-    'FIM-AD-VIN5;Adesivo Vinil Brilho Corte Especial 5x5cm;Adesivos e Rótulos;1000;124,00;Vinil Brilho 100g;4x0;Meio Corte;5x5 cm;4 dias úteis',
-    'FIM-BN-LON440;Banner em Lona 440g com Bastão e Corda 60x90cm;Banners e Lonas;1;39,90;Lona 440g;4x0;Bastão e Corda;60x90 cm;2 dias úteis',
-    'FIM-BN-LON440;Banner em Lona 440g com Bastão e Corda 60x90cm;Banners e Lonas;5;175,00;Lona 440g;4x0;Bastão e Corda;60x90 cm;3 dias úteis',
-    'FIM-PP-PASTA;Pasta com Bolsa Corporativa Couché 300g;Papelaria Corporativa;250;269,00;Couché 300g;4x0;Laminação Fosca;22x31 cm;5 dias úteis',
-    'FIM-PP-PASTA;Pasta com Bolsa Corporativa Couché 300g;Papelaria Corporativa;500;389,00;Couché 300g;4x0;Laminação Fosca;22x31 cm;5 dias úteis',
-    'FIM-BR-TAG;Tag Personalizada Couché 300g com Furo;Brindes e Embalagens;500;54,00;Couché 300g;4x4;Furo 4mm;5x9 cm;3 dias úteis',
+    'Código do produto;Produto;Especificação;Preço no site;Preço por;Link',
+    '123627;Abadá Personalizado;1 Abadá Alça Larga Transpassada - 370x320mm em Tecido Active Ice UV 50+ - 4x0 - Impressão Ultra HD Sublimática - Tamanho P - Costura;45,99;1 unidade;https://www.futuraim.com.br/produto/abada-personalizado?id=123627',
+    '123635;Abadá Personalizado;1 Abadá Alça Larga Transpassada - 400x350mm em Tecido Active Ice UV 50+ - 4x0 - Impressão Ultra HD Sublimática - Tamanho M - Costura;45,99;1 unidade;https://www.futuraim.com.br/produto/abada-personalizado?id=123635',
+    '123418;Abadá Personalizado;1 Abadá Com Babado e Decote - 490x740mm em Tecido Favo - 4x0 - Impressão Ultra HD Sublimática - Tamanho P - Costura;35,99;1 unidade;https://www.futuraim.com.br/produto/abada-personalizado?id=123418',
+    '123782;Abadá Personalizado;1 Abadá Personalizado - 490x700mm em Tecido Poliéster - 4x0 - Impressão Ultra HD Sublimática - Tamanho P - Costura;25,99;1 unidade;https://www.futuraim.com.br/produto/abada-personalizado?id=123782',
+    'FIM-CV-UV300;Cartão de Visita Couché 300g;1000 Cartões de Visita - 90x50mm em Couché 300g - 4x4 - Verniz UV Total Frente;47,90;1000 unidades;https://www.futuraim.com.br/produto/cartao-de-visita?id=FIM-CV-UV300',
+    'FIM-FL-A5;Panfleto A5 Couché 115g;1000 Panfletos A5 - 148x210mm em Couché Brilho 115g - 4x4 - Refile Reto;89,90;1000 unidades;https://www.futuraim.com.br/produto/panfleto?id=FIM-FL-A5',
   ].join('\n');
 }

@@ -60,6 +60,7 @@ export interface Product {
   customMarginPercent: number | null; // null usa margem da categoria/global
   featured: boolean;
   active: boolean;
+  supplierUrl?: string;
   updatedAt: string;
 }
 
