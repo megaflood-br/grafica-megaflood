@@ -8,13 +8,22 @@ import type {
 import { formatBRL, getTierSalePrice } from '../src/lib/pricing.ts';
 import { formatPickupAddress } from './evolution.ts';
 
+const DEFAULT_OPENAI_CHAT_MODEL = 'gpt-6-luna';
+const DEFAULT_OPENAI_IMAGE_MODEL = 'gpt-image-2.6-flare';
+const FALLBACK_OPENAI_IMAGE_MODELS = [
+  'gpt-image-2.6-flare',
+  'gpt-image-2.5-flare',
+  'gpt-image-2.6-sunburst',
+  'gpt-image-2.5-sunburst',
+];
+
 function getOpenAIConfig() {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('OPENAI_API_KEY não configurada no ambiente (.env ou Settings > Secrets).');
   }
-  const chatModel = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
-  const imageModel = process.env.OPENAI_IMAGE_MODEL?.trim() || 'gpt-image-1';
+  const chatModel = process.env.OPENAI_MODEL?.trim() || DEFAULT_OPENAI_CHAT_MODEL;
+  const imageModel = process.env.OPENAI_IMAGE_MODEL?.trim() || DEFAULT_OPENAI_IMAGE_MODEL;
   const baseUrl = (process.env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
   return { apiKey, chatModel, imageModel, baseUrl };
 }
@@ -46,6 +55,19 @@ export function extractOpenAIErrorMessage(err: unknown): { status: number; messa
       message: 'Cota ou limite da OpenAI atingido. Verifique o saldo de billing em platform.openai.com.',
     };
   }
+  if (lower.includes('must be verified') || lower.includes('organization verification')) {
+    return {
+      status: 403,
+      message:
+        'A OpenAI exige verificação da organização para gerar imagens. Conclua em platform.openai.com/settings/organization/general.',
+    };
+  }
+  if (lower.includes('does not exist') || lower.includes('model_not_found')) {
+    return {
+      status: 400,
+      message: `Modelo OpenAI indisponível nesta conta: ${raw.slice(0, 200)}. Ajuste OPENAI_IMAGE_MODEL/OPENAI_MODEL no .env.`,
+    };
+  }
   if (lower.includes('não configurada')) {
     return { status: 400, message: raw };
   }
@@ -68,6 +90,9 @@ async function callOpenAIChat(params: {
     ],
     temperature: params.temperature ?? 0.5,
   };
+  if (chatModel.startsWith('gpt-6')) {
+    body.reasoning_effort = 'none';
+  }
   if (params.jsonMode) {
     body.response_format = { type: 'json_object' };
   }
@@ -133,6 +158,18 @@ export async function generateOpenAIProductCopy(input: {
   };
 }
 
+function isModelUnavailableError(status: number, message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    status === 404 ||
+    lower.includes('does not exist') ||
+    lower.includes('model_not_found') ||
+    lower.includes('has been deprecated') ||
+    lower.includes('has been shut down') ||
+    lower.includes('retired')
+  );
+}
+
 export async function generateOpenAIProductImage(input: {
   name: string;
   category: ProductCategory;
@@ -143,42 +180,60 @@ export async function generateOpenAIProductImage(input: {
   const { apiKey, imageModel, baseUrl } = getOpenAIConfig();
   const prompt = `Studio commercial product photography of ${input.name} (${input.category}), material ${input.paper || 'premium coated print stock'}, finishing ${input.finishing || 'sharp professional finish'}, size ${input.size || 'standard print format'}. Arranged cleanly on a minimalist bright cool-gray seamless studio surface, subtle navy blue and warm orange brand accents in the printed artwork, crisp soft diffused lighting, shallow depth of field, e-commerce print shop catalog photography. No floating UI, no watermarks.`;
 
-  const body: Record<string, unknown> = {
-    model: imageModel,
-    prompt,
-    size: imageModel.startsWith('gpt-image') ? '1536x1024' : '1024x1024',
-  };
-  if (imageModel.startsWith('dall-e')) {
-    body.response_format = 'b64_json';
+  const candidates = Array.from(
+    new Set([
+      ...(imageModel === 'gpt-image-1' ? [] : [imageModel]),
+      ...FALLBACK_OPENAI_IMAGE_MODELS,
+      imageModel,
+    ])
+  );
+
+  let lastError: Error | null = null;
+
+  for (const model of candidates) {
+    const body: Record<string, unknown> = {
+      model,
+      prompt,
+      size: model.startsWith('gpt-image') ? '1536x1024' : '1024x1024',
+    };
+    if (model.startsWith('dall-e')) {
+      body.response_format = 'b64_json';
+    }
+
+    const res = await fetch(`${baseUrl}/images/generations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ b64_json?: string; url?: string }>;
+      error?: { message?: string };
+    };
+
+    if (!res.ok) {
+      const errMsg = data?.error?.message || `HTTP ${res.status}`;
+      lastError = new Error(`[OpenAI ${res.status}] ${errMsg}`);
+      if (isModelUnavailableError(res.status, errMsg)) {
+        continue;
+      }
+      throw lastError;
+    }
+
+    const first = data?.data?.[0];
+    if (first?.b64_json) {
+      return { imageUrl: `data:image/png;base64,${first.b64_json}` };
+    }
+    if (first?.url) {
+      return { imageUrl: first.url };
+    }
+    throw new Error('A OpenAI não retornou dados da imagem.');
   }
 
-  const res = await fetch(`${baseUrl}/images/generations`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(body),
-  });
-
-  const data = (await res.json().catch(() => ({}))) as {
-    data?: Array<{ b64_json?: string; url?: string }>;
-    error?: { message?: string };
-  };
-
-  if (!res.ok) {
-    const errMsg = data?.error?.message || `HTTP ${res.status}`;
-    throw new Error(`[OpenAI ${res.status}] ${errMsg}`);
-  }
-
-  const first = data?.data?.[0];
-  if (first?.b64_json) {
-    return { imageUrl: `data:image/png;base64,${first.b64_json}` };
-  }
-  if (first?.url) {
-    return { imageUrl: first.url };
-  }
-  throw new Error('A OpenAI não retornou dados da imagem.');
+  throw lastError || new Error('Nenhum modelo de imagem da OpenAI está disponível nesta conta.');
 }
 
 function buildCompactCatalogContext(products: Product[], data: AppData, queryText: string): string {
