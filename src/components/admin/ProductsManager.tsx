@@ -65,7 +65,11 @@ export function ProductsManager({
 }: ProductsManagerProps) {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('Todos');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'hidden'>('all');
   const [visibleCount, setVisibleCount] = useState(60);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [saving, setSaving] = useState(false);
   const [genDescLoading, setGenDescLoading] = useState(false);
@@ -75,6 +79,8 @@ export function ProductsManager({
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
       if (categoryFilter !== 'Todos' && p.category !== categoryFilter) return false;
+      if (statusFilter === 'active' && !p.active) return false;
+      if (statusFilter === 'hidden' && p.active) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -82,7 +88,11 @@ export function ProductsManager({
         p.category.toLowerCase().includes(q)
       );
     });
-  }, [products, search, categoryFilter]);
+  }, [products, search, categoryFilter, statusFilter]);
+
+  const displayedProducts = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+  const allDisplayedSelected =
+    displayedProducts.length > 0 && displayedProducts.every((p) => selectedIds.has(p.id));
 
   function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -236,9 +246,76 @@ export function ProductsManager({
         return;
       }
       onProductsChange(json.products);
+      setSelectedIds((prev) => {
+        if (!prev.has(product.id)) return prev;
+        const next = new Set(prev);
+        next.delete(product.id);
+        return next;
+      });
       onToast('Produto removido.');
     } catch {
       onToast('Erro de conexão ao excluir.', 'error');
+    }
+  }
+
+  function toggleProductSelection(id: string) {
+    setConfirmBulkDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectDisplayed() {
+    setConfirmBulkDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allDisplayedSelected) {
+        for (const p of displayedProducts) next.delete(p.id);
+      } else {
+        for (const p of displayedProducts) next.add(p.id);
+      }
+      return next;
+    });
+  }
+
+  function selectAllFiltered() {
+    setConfirmBulkDelete(false);
+    setSelectedIds(new Set(filtered.map((p) => p.id)));
+  }
+
+  async function handleBulkDelete() {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    try {
+      const res = await fetch('/api/admin/products/bulk-delete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ ids }),
+      });
+      const json = (await res.json()) as {
+        removedCount?: number;
+        products?: Product[];
+        error?: string;
+      };
+      if (!res.ok || !json.products) {
+        onToast(json.error || 'Erro ao excluir produtos selecionados.', 'error');
+        return;
+      }
+      onProductsChange(json.products);
+      setSelectedIds(new Set());
+      setConfirmBulkDelete(false);
+      onToast(`${(json.removedCount ?? ids.length).toLocaleString('pt-BR')} produto(s) excluído(s).`);
+    } catch {
+      onToast('Erro de conexão ao excluir em massa.', 'error');
+    } finally {
+      setBulkDeleting(false);
     }
   }
 
@@ -300,7 +377,97 @@ export function ProductsManager({
             </option>
           ))}
         </select>
+        <select
+          value={statusFilter}
+          onChange={(e) => {
+            setStatusFilter(e.target.value as 'all' | 'active' | 'hidden');
+            setVisibleCount(60);
+          }}
+          className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-700"
+        >
+          <option value="all">Todos os status</option>
+          <option value="active">Somente ativos</option>
+          <option value="hidden">Somente ocultos</option>
+        </select>
       </div>
+
+      {/* Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div
+          className={`border rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            confirmBulkDelete ? 'bg-red-50 border-red-200' : 'bg-blue-50/70 border-blue-200'
+          }`}
+        >
+          <div className="text-xs text-slate-800 space-y-0.5">
+            {confirmBulkDelete ? (
+              <p className="font-semibold text-red-900">
+                Confirmar exclusão permanente de{' '}
+                <span className="tabular-nums">{selectedIds.size.toLocaleString('pt-BR')}</span>{' '}
+                produto(s)? Esta ação não pode ser desfeita.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-bold text-[#0B2D5B] tabular-nums">
+                  {selectedIds.size.toLocaleString('pt-BR')} produto(s) selecionado(s)
+                </span>
+                {selectedIds.size < filtered.length && (
+                  <button
+                    type="button"
+                    onClick={selectAllFiltered}
+                    className="font-semibold text-[#1351B4] hover:underline tabular-nums"
+                  >
+                    Selecionar todos os {filtered.length.toLocaleString('pt-BR')} filtrados
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="text-slate-600 hover:text-slate-900"
+                >
+                  Limpar seleção
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {confirmBulkDelete ? (
+              <>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => setConfirmBulkDelete(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => void handleBulkDelete()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  {bulkDeleting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  Sim, excluir {selectedIds.size.toLocaleString('pt-BR')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmBulkDelete(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Excluir selecionados ({selectedIds.size.toLocaleString('pt-BR')})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Products Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -308,6 +475,14 @@ export function ProductsManager({
           <table className="w-full text-left text-sm">
             <thead className="bg-[#F6F8FB] text-xs text-slate-500 border-b border-slate-200">
               <tr>
+                <th className="py-3 px-4 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allDisplayedSelected}
+                    onChange={toggleSelectDisplayed}
+                    aria-label="Selecionar produtos exibidos"
+                  />
+                </th>
                 <th className="py-3 px-4 font-semibold">Produto</th>
                 <th className="py-3 px-4 font-semibold">Categoria</th>
                 <th className="py-3 px-4 font-semibold text-right">Menor Custo</th>
@@ -318,12 +493,21 @@ export function ProductsManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.slice(0, visibleCount).map((p) => {
+              {displayedProducts.map((p) => {
                 const lowestCost = p.tiers.length ? Math.min(...p.tiers.map((t) => t.costPrice)) : 0;
                 const margin = getEffectiveMarginPercent(p, margins);
                 const startSale = getProductStartingPrice(p, margins);
+                const checked = selectedIds.has(p.id);
                 return (
-                  <tr key={p.id} className="hover:bg-slate-50">
+                  <tr key={p.id} className={checked ? 'bg-blue-50/50' : 'hover:bg-slate-50'}>
+                    <td className="py-3 px-4">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleProductSelection(p.id)}
+                        aria-label={`Selecionar ${p.name}`}
+                      />
+                    </td>
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-3">
                         <ImageWithFallback

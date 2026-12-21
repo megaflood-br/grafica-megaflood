@@ -723,6 +723,31 @@ async function startServer() {
     res.json({ products: next.products });
   });
 
+  app.post('/api/admin/products/bulk-delete', requireAdmin, (req, res) => {
+    const rawIds = (req.body as { ids?: unknown })?.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0) {
+      res.status(400).json({ error: 'Selecione pelo menos um produto para excluir.' });
+      return;
+    }
+    const idSet = new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean));
+    if (idSet.size === 0) {
+      res.status(400).json({ error: 'Nenhum ID válido informado.' });
+      return;
+    }
+    let removedCount = 0;
+    const next = updateData((curr) => {
+      const remaining = curr.products.filter((p) => {
+        if (idSet.has(p.id)) {
+          removedCount++;
+          return false;
+        }
+        return true;
+      });
+      return { ...curr, products: remaining };
+    });
+    res.json({ removedCount, products: next.products });
+  });
+
   app.put('/api/admin/margins', requireAdmin, (req, res) => {
     const body = req.body as Partial<MarginSettings>;
     const next = updateData((curr) => {

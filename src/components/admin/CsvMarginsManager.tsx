@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Filter,
   RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import type {
   CsvImportRecord,
@@ -293,6 +294,15 @@ export function CsvMarginsManager({
       }
       return next;
     });
+  }
+
+  function handleRemoveSelectedFromPreview() {
+    if (!parsedRows || selectedIndices.size === 0) return;
+    const removedCount = selectedIndices.size;
+    setParsedRows((prev) => (prev ? prev.filter((_, idx) => !selectedIndices.has(idx)) : null));
+    setSelectedIndices(new Set());
+    setConfirmLargeImport(false);
+    onToast(`${removedCount.toLocaleString('pt-BR')} linha(s) removida(s) da prévia.`);
   }
 
   function handleDownloadSample() {
@@ -647,15 +657,25 @@ export function CsvMarginsManager({
                     <Filter className="w-3.5 h-3.5 text-[#1351B4]" />
                     Filtrar antes de colocar no site
                   </span>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     {selectedIndices.size > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedIndices(new Set())}
-                        className="text-[11px] font-semibold text-[#1351B4] hover:underline"
-                      >
-                        Limpar seleção ({selectedIndices.size})
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleRemoveSelectedFromPreview}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 hover:underline"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Excluir marcadas ({selectedIndices.size.toLocaleString('pt-BR')})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedIndices(new Set())}
+                          className="text-[11px] font-semibold text-[#1351B4] hover:underline"
+                        >
+                          Limpar seleção
+                        </button>
+                      </>
                     )}
                     {hasActiveFilters && (
                       <button
