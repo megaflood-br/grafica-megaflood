@@ -157,7 +157,7 @@ export function sanitizeImageUrl(url: string | undefined): string {
   if (!url) return '';
   const trimmed = url.trim();
   if (trimmed.startsWith('/src/assets/')) return trimmed;
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+  if (/^data:image\/(png|jpeg|jpg|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
     // Cap data URLs at ~1.2 MB so JSON stays snappy
     return trimmed.length <= 1_600_000 ? trimmed : '';
   }

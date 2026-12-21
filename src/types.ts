@@ -86,6 +86,22 @@ export interface BusinessHours {
   sunday: string;
 }
 
+export type TrustBadgeIcon =
+  | 'store'
+  | 'clock'
+  | 'card'
+  | 'whatsapp'
+  | 'truck'
+  | 'shield'
+  | 'award'
+  | 'sparkles';
+
+export interface TrustBadge {
+  icon: TrustBadgeIcon;
+  title: string;
+  subtitle: string;
+}
+
 export interface StoreSettings {
   storeName: string;
   tagline: string;
@@ -109,6 +125,27 @@ export interface StoreSettings {
   paymentMethods: PaymentMethod[];
   announcementText: string;
   announcementEnabled: boolean;
+  // Branding, icons, colors, SEO & tags (all optional for backwards compatibility)
+  logoUrl?: string;
+  faviconUrl?: string;
+  heroImageUrl?: string;
+  heroBadge?: string;
+  heroTitle?: string;
+  ctaPrimaryLabel?: string;
+  ctaSecondaryLabel?: string;
+  primaryColor?: string;
+  accentColor?: string;
+  headerColor?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  metaKeywords?: string;
+  storeTags?: string[];
+  instagramUrl?: string;
+  facebookUrl?: string;
+  websiteUrl?: string;
+  footerText?: string;
+  trustBadges?: TrustBadge[];
+  categoryIcons?: Partial<Record<ProductCategory, string>>;
 }
 
 export interface OrderItem {

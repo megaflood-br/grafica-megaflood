@@ -27,6 +27,7 @@ import type {
 import { ORDER_STATUS_LABELS, PRODUCT_CATEGORIES } from '../types';
 import { formatBRL, formatDateBR } from '../lib/pricing';
 import { HERO_IMAGE_URL } from '../lib/seedData';
+import { getCategoryIcon, getTrustIcon } from '../lib/icons';
 import { ImageWithFallback } from './ImageWithFallback';
 
 export interface PublicProduct {
@@ -151,6 +152,35 @@ export function Storefront({
       ? settings.deliveryFee
       : 0;
   const cartTotal = cartSubtotal + cartDeliveryFee;
+
+  const headerColor = settings.headerColor || '#0B2D5B';
+  const primaryColor = settings.primaryColor || '#1351B4';
+  const accentColor = settings.accentColor || '#FF5A1F';
+  const trustBadges =
+    Array.isArray(settings.trustBadges) && settings.trustBadges.length > 0
+      ? settings.trustBadges.slice(0, 4)
+      : [
+          {
+            icon: 'store' as const,
+            title: 'Retirada sem frete',
+            subtitle: `${settings.pickupAddress.neighborhood}, ${settings.pickupAddress.city}/${settings.pickupAddress.state}`,
+          },
+          {
+            icon: 'clock' as const,
+            title: 'Horário de retirada',
+            subtitle: settings.hours.weekdays,
+          },
+          {
+            icon: 'card' as const,
+            title: 'Pagamento facilitado',
+            subtitle: enabledPayments.slice(0, 3).map((m) => m.name.split(' (')[0]).join(' · '),
+          },
+          {
+            icon: 'whatsapp' as const,
+            title: 'Status pelo WhatsApp',
+            subtitle: 'Avisos automáticos da produção à retirada',
+          },
+        ];
 
   const fullAddress = [
     [settings.pickupAddress.street, settings.pickupAddress.number].filter(Boolean).join(', '),
@@ -287,16 +317,25 @@ export function Storefront({
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-element Brand Wordmark */}
+          {/* Zone 1: Brand Logo or Wordmark */}
           <button
             type="button"
             onClick={() => {
               setActiveView('catalog');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="text-lg sm:text-xl font-extrabold tracking-tight text-[#0B2D5B] font-display whitespace-nowrap shrink-0"
+            className="text-lg sm:text-xl font-extrabold tracking-tight font-display whitespace-nowrap shrink-0 flex items-center"
+            style={{ color: headerColor }}
           >
-            {settings.storeName}
+            {settings.logoUrl ? (
+              <img
+                src={settings.logoUrl}
+                alt={settings.storeName}
+                className="h-9 max-w-[180px] object-contain"
+              />
+            ) : (
+              settings.storeName
+            )}
           </button>
 
           {/* Zone 2: 4 single-line nav links */}
@@ -346,7 +385,8 @@ export function Storefront({
                 setConfirmedOrder(null);
                 setCartOpen(true);
               }}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1351B4] hover:bg-[#0F4296] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-white text-sm font-semibold transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
+              style={{ backgroundColor: primaryColor }}
             >
               <ShoppingCart className="w-4 h-4 shrink-0" />
               <span className="tabular-nums">Carrinho ({cart.length})</span>
@@ -553,18 +593,32 @@ export function Storefront({
               <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 lg:py-12">
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
                   <div className="lg:col-span-6 flex flex-col justify-center">
-                    <p className="text-xs font-semibold text-[#1351B4] mb-3">
-                      Impressão offset e digital sob demanda
+                    <p className="text-xs font-semibold mb-3" style={{ color: primaryColor }}>
+                      {settings.heroBadge || 'Impressão offset e digital sob demanda'}
                     </p>
                     <h1
-                      className="text-3xl sm:text-4xl lg:text-[2.75rem] font-extrabold text-[#0B2D5B] leading-[1.12] tracking-tight font-display"
-                      style={{ textWrap: 'balance' }}
+                      className="text-3xl sm:text-4xl lg:text-[2.75rem] font-extrabold leading-[1.12] tracking-tight font-display"
+                      style={{ textWrap: 'balance', color: headerColor }}
                     >
-                      Impressos profissionais com preço direto e retirada rápida
+                      {settings.heroTitle || 'Impressos profissionais com preço direto e retirada rápida'}
                     </h1>
                     <p className="text-base text-slate-600 mt-4 max-w-xl leading-relaxed">
                       {settings.tagline}
                     </p>
+
+                    {Array.isArray(settings.storeTags) && settings.storeTags.length > 0 && (
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        {settings.storeTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2.5 py-1 rounded-md text-xs font-medium bg-[#F6F8FB] border border-slate-200"
+                            style={{ color: headerColor }}
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Quick Search Bar */}
                     <div className="mt-6 relative max-w-lg">
@@ -588,25 +642,27 @@ export function Storefront({
                       <button
                         type="button"
                         onClick={jumpToCatalog}
-                        className="px-6 py-3 rounded-lg bg-[#FF5A1F] hover:bg-[#E04810] text-white text-sm font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                        className="px-6 py-3 rounded-lg text-white text-sm font-semibold transition-opacity hover:opacity-90 inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                        style={{ backgroundColor: accentColor }}
                       >
-                        Ver catálogo completo
+                        {settings.ctaPrimaryLabel || 'Ver catálogo completo'}
                         <ArrowRight className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenWhatsApp('Olá! Gostaria de um orçamento rápido.')}
-                        className="px-5 py-3 rounded-lg border border-slate-300 hover:border-[#0B2D5B] text-[#0B2D5B] text-sm font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                        className="px-5 py-3 rounded-lg border border-slate-300 hover:border-slate-500 text-sm font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                        style={{ color: headerColor }}
                       >
                         <MessageCircle className="w-4 h-4 text-[#16A34A]" />
-                        Orçar no WhatsApp
+                        {settings.ctaSecondaryLabel || 'Orçar no WhatsApp'}
                       </button>
                     </div>
                   </div>
 
                   <div className="lg:col-span-6">
                     <ImageWithFallback
-                      src={HERO_IMAGE_URL}
+                      src={settings.heroImageUrl || HERO_IMAGE_URL}
                       alt="Catálogo de impressos profissionais: cartões de visita, folders e adesivos"
                       className="w-full h-64 sm:h-80 lg:h-full min-h-[300px] rounded-xl border border-slate-200"
                     />
@@ -615,38 +671,20 @@ export function Storefront({
 
                 {/* 4-column Trust Strip below Hero split */}
                 <div className="mt-8 pt-6 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                  <div className="flex items-start gap-3">
-                    <Store className="w-5 h-5 text-[#1351B4] mt-0.5 shrink-0" />
-                    <div>
-                      <p className="text-sm font-semibold text-[#0B2D5B]">Retirada sem frete</p>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        {settings.pickupAddress.neighborhood}, {settings.pickupAddress.city}/{settings.pickupAddress.state}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-3">
-                    <Clock className="w-5 h-5 text-[#1351B4] mt-0.5 shrink-0" />
-                    <div>
-                      <p className="text-sm font-semibold text-[#0B2D5B]">Horário de retirada</p>
-                      <p className="text-xs text-slate-600 mt-0.5">{settings.hours.weekdays}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-3">
-                    <CreditCard className="w-5 h-5 text-[#1351B4] mt-0.5 shrink-0" />
-                    <div>
-                      <p className="text-sm font-semibold text-[#0B2D5B]">Pagamento facilitado</p>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        {enabledPayments.slice(0, 3).map((m) => m.name.split(' (')[0]).join(' · ')}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-3">
-                    <MessageCircle className="w-5 h-5 text-[#1351B4] mt-0.5 shrink-0" />
-                    <div>
-                      <p className="text-sm font-semibold text-[#0B2D5B]">Status pelo WhatsApp</p>
-                      <p className="text-xs text-slate-600 mt-0.5">Avisos automáticos da produção à retirada</p>
-                    </div>
-                  </div>
+                  {trustBadges.map((badge, idx) => {
+                    const Icon = getTrustIcon(badge.icon);
+                    return (
+                      <div key={idx} className="flex items-start gap-3">
+                        <Icon className="w-5 h-5 mt-0.5 shrink-0" style={{ color: primaryColor }} />
+                        <div>
+                          <p className="text-sm font-semibold" style={{ color: headerColor }}>
+                            {badge.title}
+                          </p>
+                          <p className="text-xs text-slate-600 mt-0.5">{badge.subtitle}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </section>
@@ -655,7 +693,7 @@ export function Storefront({
             <section id="catalogo" className="max-w-[1200px] mx-auto px-4 sm:px-6 py-12">
               <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
                 <div>
-                  <h2 className="text-2xl sm:text-3xl font-bold text-[#0B2D5B] font-display">
+                  <h2 className="text-2xl sm:text-3xl font-bold font-display" style={{ color: headerColor }}>
                     Catálogo de Produtos
                   </h2>
                   <p className="text-sm text-slate-600 mt-1 tabular-nums">
@@ -665,23 +703,29 @@ export function Storefront({
 
                 {/* Interactive Category Tabs */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {['Todos', ...PRODUCT_CATEGORIES].map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => {
-                        setSelectedCategory(cat);
-                        setVisibleCount(24);
-                      }}
-                      className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                        selectedCategory === cat
-                          ? 'bg-[#0B2D5B] text-white'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:border-[#0B2D5B]/40'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
+                  {['Todos', ...PRODUCT_CATEGORIES].map((cat) => {
+                    const CatIcon = cat === 'Todos' ? null : getCategoryIcon(settings.categoryIcons?.[cat as ProductCategory]);
+                    const isSelected = selectedCategory === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setSelectedCategory(cat);
+                          setVisibleCount(24);
+                        }}
+                        className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                          isSelected
+                            ? 'text-white'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:border-slate-400'
+                        }`}
+                        style={isSelected ? { backgroundColor: headerColor } : undefined}
+                      >
+                        {CatIcon && <CatIcon className="w-3.5 h-3.5 shrink-0" />}
+                        {cat}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -733,11 +777,14 @@ export function Storefront({
                             <span>{product.specs.productionDays}</span>
                           </div>
 
-                          <h3 className="text-base font-bold text-[#0B2D5B] leading-snug line-clamp-2 font-display">
+                          <h3
+                            className="text-base font-bold leading-snug line-clamp-2 font-display"
+                            style={{ color: headerColor }}
+                          >
                             <button
                               type="button"
                               onClick={() => openProduct(product)}
-                              className="text-left hover:text-[#1351B4] transition-colors"
+                              className="text-left hover:opacity-80 transition-opacity"
                             >
                               {product.name}
                             </button>
@@ -752,7 +799,10 @@ export function Storefront({
                               <p className="text-[11px] text-slate-500">
                                 A partir de ({lowest?.quantity ?? 1} un)
                               </p>
-                              <p className="text-lg font-extrabold text-[#FF5A1F] tabular-nums leading-tight">
+                              <p
+                                className="text-lg font-extrabold tabular-nums leading-tight"
+                                style={{ color: accentColor }}
+                              >
                                 {formatBRL(lowest?.salePrice ?? 0)}
                               </p>
                             </div>
@@ -760,7 +810,8 @@ export function Storefront({
                             <button
                               type="button"
                               onClick={() => openProduct(product)}
-                              className="px-3.5 py-2 rounded-lg bg-[#0B2D5B] hover:bg-[#1351B4] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                              className="px-3.5 py-2 rounded-lg text-white text-xs font-semibold transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
+                              style={{ backgroundColor: headerColor }}
                             >
                               Configurar
                             </button>
@@ -841,15 +892,46 @@ export function Storefront({
       </main>
 
       {/* Footer */}
-      <footer className="bg-[#081F40] text-blue-100/80 border-t border-slate-800">
+      <footer className="text-blue-100/80 border-t border-slate-800" style={{ backgroundColor: headerColor }}>
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs">
           <div>
             <p className="font-bold text-white text-sm font-display">{settings.storeName}</p>
             <p className="mt-1">
               {settings.email} · Tel. {settings.phone} · CNPJ {settings.cnpj}
             </p>
+            {settings.footerText && <p className="mt-1 text-blue-100/70">{settings.footerText}</p>}
           </div>
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-5">
+            {settings.instagramUrl && (
+              <a
+                href={settings.instagramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-white transition-colors"
+              >
+                Instagram
+              </a>
+            )}
+            {settings.facebookUrl && (
+              <a
+                href={settings.facebookUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-white transition-colors"
+              >
+                Facebook
+              </a>
+            )}
+            {settings.websiteUrl && (
+              <a
+                href={settings.websiteUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-white transition-colors"
+              >
+                Site
+              </a>
+            )}
             <button type="button" onClick={jumpToCatalog} className="hover:text-white transition-colors">
               Catálogo
             </button>

@@ -73,9 +73,17 @@ export function AdminDashboard({
         }`}
       >
         <div className="h-16 px-5 border-b border-white/10 flex items-center justify-between">
-          <span className="text-base font-extrabold text-white font-display truncate">
-            {data.settings.storeName}
-          </span>
+          {data.settings.logoUrl ? (
+            <img
+              src={data.settings.logoUrl}
+              alt={data.settings.storeName}
+              className="h-8 max-w-[165px] object-contain brightness-0 invert"
+            />
+          ) : (
+            <span className="text-base font-extrabold text-white font-display truncate">
+              {data.settings.storeName}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}

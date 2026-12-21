@@ -748,6 +748,20 @@ async function startServer() {
     res.json({ removedCount, products: next.products });
   });
 
+  app.post('/api/admin/products/delete-all', requireAdmin, (req, res) => {
+    const confirmed = Boolean((req.body as { confirm?: unknown })?.confirm);
+    if (!confirmed) {
+      res.status(400).json({ error: 'Confirme a exclusão total dos produtos antes de continuar.' });
+      return;
+    }
+    let removedCount = 0;
+    const next = updateData((curr) => {
+      removedCount = curr.products.length;
+      return { ...curr, products: [] };
+    });
+    res.json({ removedCount, products: next.products });
+  });
+
   app.put('/api/admin/margins', requireAdmin, (req, res) => {
     const body = req.body as Partial<MarginSettings>;
     const next = updateData((curr) => {
@@ -1149,6 +1163,29 @@ async function startServer() {
 
   app.put('/api/admin/settings', requireAdmin, (req, res) => {
     const body = req.body as Partial<StoreSettings>;
+    const safeHex = (val: unknown, fallback?: string) =>
+      typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim()) ? val.trim() : fallback;
+    const safeHttpLink = (val: unknown): string => {
+      if (typeof val !== 'string' || !val.trim()) return '';
+      try {
+        const u = new URL(val.trim());
+        return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString().slice(0, 300) : '';
+      } catch {
+        return '';
+      }
+    };
+
+    const allowedBadgeIcons = new Set([
+      'store',
+      'clock',
+      'card',
+      'whatsapp',
+      'truck',
+      'shield',
+      'award',
+      'sparkles',
+    ]);
+
     const next = updateData((curr) => ({
       ...curr,
       settings: {
@@ -1165,6 +1202,70 @@ async function startServer() {
         paymentMethods: Array.isArray(body.paymentMethods)
           ? body.paymentMethods
           : curr.settings.paymentMethods,
+        logoUrl: body.logoUrl !== undefined ? sanitizeImageUrl(body.logoUrl) : curr.settings.logoUrl,
+        faviconUrl:
+          body.faviconUrl !== undefined ? sanitizeImageUrl(body.faviconUrl) : curr.settings.faviconUrl,
+        heroImageUrl:
+          body.heroImageUrl !== undefined ? sanitizeImageUrl(body.heroImageUrl) : curr.settings.heroImageUrl,
+        heroBadge:
+          body.heroBadge !== undefined ? String(body.heroBadge).trim().slice(0, 90) : curr.settings.heroBadge,
+        heroTitle:
+          body.heroTitle !== undefined ? String(body.heroTitle).trim().slice(0, 140) : curr.settings.heroTitle,
+        ctaPrimaryLabel:
+          body.ctaPrimaryLabel !== undefined
+            ? String(body.ctaPrimaryLabel).trim().slice(0, 40)
+            : curr.settings.ctaPrimaryLabel,
+        ctaSecondaryLabel:
+          body.ctaSecondaryLabel !== undefined
+            ? String(body.ctaSecondaryLabel).trim().slice(0, 40)
+            : curr.settings.ctaSecondaryLabel,
+        primaryColor:
+          body.primaryColor !== undefined ? safeHex(body.primaryColor, '#1351B4') : curr.settings.primaryColor,
+        accentColor:
+          body.accentColor !== undefined ? safeHex(body.accentColor, '#FF5A1F') : curr.settings.accentColor,
+        headerColor:
+          body.headerColor !== undefined ? safeHex(body.headerColor, '#0B2D5B') : curr.settings.headerColor,
+        seoTitle:
+          body.seoTitle !== undefined ? String(body.seoTitle).trim().slice(0, 90) : curr.settings.seoTitle,
+        seoDescription:
+          body.seoDescription !== undefined
+            ? String(body.seoDescription).trim().slice(0, 220)
+            : curr.settings.seoDescription,
+        metaKeywords:
+          body.metaKeywords !== undefined
+            ? String(body.metaKeywords).trim().slice(0, 260)
+            : curr.settings.metaKeywords,
+        storeTags: Array.isArray(body.storeTags)
+          ? body.storeTags
+              .map((t) => String(t || '').trim().slice(0, 40))
+              .filter(Boolean)
+              .slice(0, 12)
+          : curr.settings.storeTags,
+        instagramUrl:
+          body.instagramUrl !== undefined ? safeHttpLink(body.instagramUrl) : curr.settings.instagramUrl,
+        facebookUrl:
+          body.facebookUrl !== undefined ? safeHttpLink(body.facebookUrl) : curr.settings.facebookUrl,
+        websiteUrl: body.websiteUrl !== undefined ? safeHttpLink(body.websiteUrl) : curr.settings.websiteUrl,
+        footerText:
+          body.footerText !== undefined ? String(body.footerText).trim().slice(0, 240) : curr.settings.footerText,
+        trustBadges: Array.isArray(body.trustBadges)
+          ? body.trustBadges.slice(0, 4).map((b) => ({
+              icon: (allowedBadgeIcons.has(String(b?.icon)) ? b.icon : 'store') as StoreSettings['trustBadges'] extends Array<infer T> ? T extends { icon: infer I } ? I : never : never,
+              title: String(b?.title || '').trim().slice(0, 48),
+              subtitle: String(b?.subtitle || '').trim().slice(0, 90),
+            }))
+          : curr.settings.trustBadges,
+        categoryIcons:
+          body.categoryIcons && typeof body.categoryIcons === 'object'
+            ? Object.fromEntries(
+                PRODUCT_CATEGORIES.map((cat) => [
+                  cat,
+                  typeof body.categoryIcons?.[cat] === 'string'
+                    ? body.categoryIcons[cat]!.trim().slice(0, 32)
+                    : '',
+                ])
+              )
+            : curr.settings.categoryIcons,
       },
     }));
     res.json({ settings: next.settings });

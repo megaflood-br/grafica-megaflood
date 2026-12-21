@@ -70,6 +70,9 @@ export function ProductsManager({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
+  const [deleteAllAck, setDeleteAllAck] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [saving, setSaving] = useState(false);
   const [genDescLoading, setGenDescLoading] = useState(false);
@@ -319,6 +322,42 @@ export function ProductsManager({
     }
   }
 
+  async function handleDeleteAll() {
+    if (!deleteAllAck || deletingAll) return;
+    setDeletingAll(true);
+    try {
+      const res = await fetch('/api/admin/products/delete-all', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ confirm: true }),
+      });
+      const json = (await res.json()) as {
+        removedCount?: number;
+        products?: Product[];
+        error?: string;
+      };
+      if (!res.ok || !json.products) {
+        onToast(json.error || 'Erro ao excluir todos os produtos.', 'error');
+        return;
+      }
+      onProductsChange(json.products);
+      setSelectedIds(new Set());
+      setConfirmBulkDelete(false);
+      setShowDeleteAllModal(false);
+      setDeleteAllAck(false);
+      onToast(
+        `Catálogo limpo: ${(json.removedCount ?? 0).toLocaleString('pt-BR')} produto(s) excluído(s).`
+      );
+    } catch {
+      onToast('Erro de conexão ao limpar catálogo.', 'error');
+    } finally {
+      setDeletingAll(false);
+    }
+  }
+
   function updateTier(idx: number, patch: Partial<PriceTier>) {
     setEditing((prev) => {
       if (!prev) return prev;
@@ -337,14 +376,29 @@ export function ProductsManager({
             Gerencie fotos, descrições detalhadas, categorias, custos FuturaIM e gere ativos com IA.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setEditing(emptyProduct())}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#FF5A1F] hover:bg-[#E04810] text-white text-sm font-semibold whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          Novo produto
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {products.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteAllAck(false);
+                setShowDeleteAllModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 text-sm font-semibold whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+              Excluir todos ({products.length.toLocaleString('pt-BR')})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setEditing(emptyProduct())}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#FF5A1F] hover:bg-[#E04810] text-white text-sm font-semibold whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Novo produto
+          </button>
+        </div>
       </div>
 
       {/* Filters */}
@@ -960,6 +1014,65 @@ export function ProductsManager({
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Delete All Confirmation Modal */}
+      {showDeleteAllModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[1px]">
+          <div className="bg-white w-full max-w-md rounded-xl shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-red-700 font-display">
+                  Excluir todos os produtos?
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  Isso vai remover permanentemente todos os{' '}
+                  <strong className="tabular-nums">{products.length.toLocaleString('pt-BR')}</strong>{' '}
+                  produtos cadastrados do site e do painel. Pedidos já registrados não serão apagados.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeleteAllModal(false)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Fechar"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteAllAck}
+                onChange={(e) => setDeleteAllAck(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Entendo que esta ação não pode ser desfeita e quero esvaziar todo o catálogo de produtos.
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={() => setShowDeleteAllModal(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={!deleteAllAck || deletingAll}
+                onClick={() => void handleDeleteAll()}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {deletingAll ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                Excluir tudo
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

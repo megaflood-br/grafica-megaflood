@@ -77,6 +77,39 @@ export default function App() {
     }
   }, [cart]);
 
+  useEffect(() => {
+    if (!storeSettings) return;
+    document.title = storeSettings.seoTitle?.trim() || `${storeSettings.storeName} — Gráfica Online`;
+
+    const upsertMeta = (name: string, content: string) => {
+      if (!content) return;
+      let el = document.querySelector(`meta[name="${name}"]`) as HTMLMetaElement | null;
+      if (!el) {
+        el = document.createElement('meta');
+        el.name = name;
+        document.head.appendChild(el);
+      }
+      el.content = content;
+    };
+
+    if (storeSettings.seoDescription?.trim()) {
+      upsertMeta('description', storeSettings.seoDescription.trim());
+    }
+    if (storeSettings.metaKeywords?.trim()) {
+      upsertMeta('keywords', storeSettings.metaKeywords.trim());
+    }
+
+    if (storeSettings.faviconUrl?.trim()) {
+      let iconEl = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+      if (!iconEl) {
+        iconEl = document.createElement('link');
+        iconEl.rel = 'icon';
+        document.head.appendChild(iconEl);
+      }
+      iconEl.href = storeSettings.faviconUrl.trim();
+    }
+  }, [storeSettings]);
+
   const fetchPublicCatalog = useCallback(async () => {
     try {
       const res = await fetch('/api/public/catalog');
