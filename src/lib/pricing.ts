@@ -103,6 +103,7 @@ export function parseBrazilianNumber(raw: string): number {
 export interface ParsedCsvRow {
   sku: string;
   name: string;
+  baseName?: string;
   category: ProductCategory;
   quantity: number;
   costPrice: number;
@@ -449,6 +450,7 @@ export function parseFuturaCsv(content: string): CsvParseResult {
     rows.push({
       sku,
       name: displayName.slice(0, 140),
+      baseName: baseProductName.trim().slice(0, 120) || undefined,
       category,
       quantity: Math.max(1, qtyNum),
       costPrice: Math.round(costPrice * 100) / 100,

@@ -8,6 +8,8 @@ import {
   Save,
   AlertTriangle,
   RefreshCw,
+  Filter,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   CsvImportRecord,
@@ -41,10 +43,19 @@ interface CsvMarginsManagerProps {
 }
 
 type PreviewScope = 'all' | 'existing' | 'new';
+type QtyFilter = 'all' | '1' | '2_100' | '101_500' | '501_1000' | '1001_plus';
+
+interface IndexedCsvRow {
+  idx: number;
+  row: ParsedCsvRow;
+  groupName: string;
+  searchText: string;
+}
 
 const IMPORT_BATCH_SIZE = 500;
 const LARGE_CSV_THRESHOLD = 500;
 const CONFIRM_NEW_THRESHOLD = 1000;
+const PREVIEW_PAGE_SIZE = 100;
 
 export function CsvMarginsManager({
   products,
@@ -59,7 +70,17 @@ export function CsvMarginsManager({
 
   const [parsedRows, setParsedRows] = useState<ParsedCsvRow[] | null>(null);
   const [previewFilter, setPreviewFilter] = useState('');
+  const [excludeFilter, setExcludeFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('Todos');
+  const [groupFilter, setGroupFilter] = useState<string>('Todos');
+  const [qtyFilter, setQtyFilter] = useState<QtyFilter>('all');
+  const [minCost, setMinCost] = useState('');
+  const [maxCost, setMaxCost] = useState('');
   const [previewScope, setPreviewScope] = useState<PreviewScope>('all');
+  const [previewLimit, setPreviewLimit] = useState(PREVIEW_PAGE_SIZE);
+  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
+  const [importAsHidden, setImportAsHidden] = useState(false);
+
   const [filename, setFilename] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [skippedRows, setSkippedRows] = useState(0);
@@ -82,6 +103,26 @@ export function CsvMarginsManager({
     return map;
   }, [products]);
 
+  const indexedRows = useMemo<IndexedCsvRow[]>(() => {
+    if (!parsedRows) return [];
+    return parsedRows.map((row, idx) => {
+      const groupName = (row.baseName || row.name.split(' — ')[0] || row.name).trim();
+      const searchText = [
+        row.sku,
+        row.name,
+        groupName,
+        row.category,
+        row.paper || '',
+        row.size || '',
+        row.finishing || '',
+        row.colors || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return { idx, row, groupName, searchText };
+    });
+  }, [parsedRows]);
+
   const scopeCounts = useMemo(() => {
     if (!parsedRows) return { all: 0, existing: 0, created: 0 };
     let existing = 0;
@@ -95,34 +136,164 @@ export function CsvMarginsManager({
     };
   }, [parsedRows, existingSkuMap]);
 
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of indexedRows) {
+      counts.set(item.row.category, (counts.get(item.row.category) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [indexedRows]);
+
+  const productGroupOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of indexedRows) {
+      if (previewScope === 'existing' && !existingSkuMap.has(item.row.sku)) continue;
+      if (previewScope === 'new' && existingSkuMap.has(item.row.sku)) continue;
+      if (categoryFilter !== 'Todos' && item.row.category !== categoryFilter) continue;
+      counts.set(item.groupName, (counts.get(item.groupName) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 400);
+  }, [indexedRows, previewScope, categoryFilter, existingSkuMap]);
+
   const matchedExistingRows = useMemo(() => {
     if (!parsedRows) return [];
     return parsedRows.filter((row) => existingSkuMap.has(row.sku));
   }, [parsedRows, existingSkuMap]);
 
-  const visiblePreviewRows = useMemo(() => {
-    if (!parsedRows) return [];
-    const q = previewFilter.trim().toLowerCase();
-    return parsedRows.filter((row) => {
+  const hasActiveFilters = Boolean(
+    previewFilter.trim() ||
+      excludeFilter.trim() ||
+      categoryFilter !== 'Todos' ||
+      groupFilter !== 'Todos' ||
+      qtyFilter !== 'all' ||
+      minCost.trim() ||
+      maxCost.trim()
+  );
+
+  const visiblePreviewItems = useMemo(() => {
+    if (indexedRows.length === 0) return [];
+    const includeTerms = previewFilter
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    const excludeTerms = excludeFilter
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const minVal = minCost.trim() === '' ? null : Number(minCost.replace(',', '.'));
+    const maxVal = maxCost.trim() === '' ? null : Number(maxCost.replace(',', '.'));
+
+    return indexedRows.filter(({ row, groupName, searchText }) => {
       if (previewScope === 'existing' && !existingSkuMap.has(row.sku)) return false;
       if (previewScope === 'new' && existingSkuMap.has(row.sku)) return false;
-      if (!q) return true;
-      return (
-        row.sku.toLowerCase().includes(q) ||
-        row.name.toLowerCase().includes(q) ||
-        row.category.toLowerCase().includes(q) ||
-        (row.paper || '').toLowerCase().includes(q)
-      );
-    });
-  }, [parsedRows, previewFilter, previewScope, existingSkuMap]);
+      if (categoryFilter !== 'Todos' && row.category !== categoryFilter) return false;
+      if (groupFilter !== 'Todos' && groupName !== groupFilter) return false;
 
-  const visibleNewSkuCount = useMemo(() => {
+      if (qtyFilter !== 'all') {
+        const q = row.quantity;
+        if (qtyFilter === '1' && q !== 1) return false;
+        if (qtyFilter === '2_100' && (q < 2 || q > 100)) return false;
+        if (qtyFilter === '101_500' && (q < 101 || q > 500)) return false;
+        if (qtyFilter === '501_1000' && (q < 501 || q > 1000)) return false;
+        if (qtyFilter === '1001_plus' && q <= 1000) return false;
+      }
+
+      if (minVal !== null && Number.isFinite(minVal) && row.costPrice < minVal) return false;
+      if (maxVal !== null && Number.isFinite(maxVal) && row.costPrice > maxVal) return false;
+
+      if (includeTerms.length > 0 && !includeTerms.every((term) => searchText.includes(term))) {
+        return false;
+      }
+      if (excludeTerms.length > 0 && excludeTerms.some((term) => searchText.includes(term))) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    indexedRows,
+    previewScope,
+    categoryFilter,
+    groupFilter,
+    qtyFilter,
+    minCost,
+    maxCost,
+    previewFilter,
+    excludeFilter,
+    existingSkuMap,
+  ]);
+
+  const rowsToUpsert = useMemo(() => {
+    if (selectedIndices.size > 0 && parsedRows) {
+      const picked: ParsedCsvRow[] = [];
+      for (const idx of selectedIndices) {
+        if (parsedRows[idx]) picked.push(parsedRows[idx]);
+      }
+      return picked;
+    }
+    return visiblePreviewItems.map((it) => it.row);
+  }, [selectedIndices, parsedRows, visiblePreviewItems]);
+
+  const upsertNewSkuCount = useMemo(() => {
     const seen = new Set<string>();
-    for (const row of visiblePreviewRows) {
+    for (const row of rowsToUpsert) {
       if (!existingSkuMap.has(row.sku)) seen.add(row.sku);
     }
     return seen.size;
-  }, [visiblePreviewRows, existingSkuMap]);
+  }, [rowsToUpsert, existingSkuMap]);
+
+  const visibleNewSkuTotal = useMemo(() => {
+    const seen = new Set<string>();
+    for (const item of visiblePreviewItems) {
+      if (!existingSkuMap.has(item.row.sku)) seen.add(item.row.sku);
+    }
+    return seen.size;
+  }, [visiblePreviewItems, existingSkuMap]);
+
+  const displayedPageItems = useMemo(
+    () => visiblePreviewItems.slice(0, previewLimit),
+    [visiblePreviewItems, previewLimit]
+  );
+
+  const allDisplayedSelected =
+    displayedPageItems.length > 0 && displayedPageItems.every((it) => selectedIndices.has(it.idx));
+
+  function clearFilters() {
+    setPreviewFilter('');
+    setExcludeFilter('');
+    setCategoryFilter('Todos');
+    setGroupFilter('Todos');
+    setQtyFilter('all');
+    setMinCost('');
+    setMaxCost('');
+    setPreviewLimit(PREVIEW_PAGE_SIZE);
+    setConfirmLargeImport(false);
+  }
+
+  function toggleRowSelection(idx: number) {
+    setConfirmLargeImport(false);
+    setSelectedIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  }
+
+  function toggleSelectDisplayed() {
+    setConfirmLargeImport(false);
+    setSelectedIndices((prev) => {
+      const next = new Set(prev);
+      if (allDisplayedSelected) {
+        for (const it of displayedPageItems) next.delete(it.idx);
+      } else {
+        for (const it of displayedPageItems) next.add(it.idx);
+      }
+      return next;
+    });
+  }
 
   function handleDownloadSample() {
     const csv = '\uFEFF' + generateSampleFuturaCsv();
@@ -137,8 +308,8 @@ export function CsvMarginsManager({
 
   function processCsvContent(text: string, name: string) {
     setParseError(null);
-    setPreviewFilter('');
-    setConfirmLargeImport(false);
+    clearFilters();
+    setSelectedIndices(new Set());
     const res = parseFuturaCsv(text);
     if (res.error) {
       setParsedRows(null);
@@ -149,8 +320,9 @@ export function CsvMarginsManager({
     setParsedRows(res.rows);
     setSkippedRows(res.skippedRows);
     const hasMatches = res.rows.some((r) => existingSkuMap.has(r.sku));
-    // On massive master sheets, default view to existing matches if any exist
-    if (res.rows.length > LARGE_CSV_THRESHOLD && hasMatches) {
+    const isLarge = res.rows.length > LARGE_CSV_THRESHOLD;
+    setImportAsHidden(isLarge);
+    if (isLarge && hasMatches) {
       setPreviewScope('existing');
     } else {
       setPreviewScope('all');
@@ -219,6 +391,7 @@ export function CsvMarginsManager({
           body: JSON.stringify({
             filename,
             mode,
+            newProductsActive: !importAsHidden,
             isFinalBatch,
             skipReturnProducts: !isFinalBatch,
             totalRows,
@@ -272,12 +445,15 @@ export function CsvMarginsManager({
         onDataUpdated({ products: lastProducts, csvImports: lastCsvImports });
       }
       setParsedRows(null);
-      setPreviewFilter('');
+      clearFilters();
+      setSelectedIndices(new Set());
       setPreviewScope('all');
       onToast(
         mode === 'update_only'
           ? `Preços atualizados: ${accumulatedUpdated.toLocaleString('pt-BR')} produto(s) já cadastrado(s).`
-          : `Tabela aplicada: ${accumulatedUpdated.toLocaleString('pt-BR')} atualizado(s) e ${accumulatedCreated.toLocaleString('pt-BR')} novo(s).`
+          : `Tabela aplicada: ${accumulatedUpdated.toLocaleString('pt-BR')} atualizado(s) e ${accumulatedCreated.toLocaleString('pt-BR')} novo(s)${
+              importAsHidden && accumulatedCreated > 0 ? ' (salvos como ocultos)' : ''
+            }.`
       );
     } catch {
       onToast(
@@ -291,12 +467,12 @@ export function CsvMarginsManager({
   }
 
   function handleClickImportFiltered() {
-    if (visiblePreviewRows.length === 0 || importing) return;
-    if (visibleNewSkuCount > CONFIRM_NEW_THRESHOLD && !confirmLargeImport) {
+    if (rowsToUpsert.length === 0 || importing) return;
+    if (upsertNewSkuCount > CONFIRM_NEW_THRESHOLD && !confirmLargeImport) {
       setConfirmLargeImport(true);
       return;
     }
-    void runChunkedImport(visiblePreviewRows, 'upsert');
+    void runChunkedImport(rowsToUpsert, 'upsert');
   }
 
   async function handleSaveMargins(e: React.FormEvent) {
@@ -405,31 +581,26 @@ export function CsvMarginsManager({
               </div>
             )}
 
-            <div className="px-4 py-3 bg-[#F6F8FB] border-b border-slate-200 space-y-3">
+            <div className="px-4 py-3.5 bg-[#F6F8FB] border-b border-slate-200 space-y-3">
+              {/* Top header + action buttons */}
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
-                  <p className="text-xs font-bold text-[#0B2D5B]">Prévia da importação: {filename}</p>
-                  <p className="text-xs text-slate-500 tabular-nums">
-                    {visiblePreviewRows.length.toLocaleString('pt-BR')} de {parsedRows.length.toLocaleString('pt-BR')} linhas na visualização
+                  <p className="text-xs font-bold text-[#0B2D5B]">Prévia e seleção: {filename}</p>
+                  <p className="text-xs text-slate-500 tabular-nums mt-0.5">
+                    {visiblePreviewItems.length.toLocaleString('pt-BR')} de {parsedRows.length.toLocaleString('pt-BR')} linhas filtradas
+                    {' · '}
+                    {visibleNewSkuTotal.toLocaleString('pt-BR')} produto(s) novo(s)
+                    {selectedIndices.size > 0 ? ` · ${selectedIndices.size.toLocaleString('pt-BR')} marcado(s)` : ''}
                     {skippedRows > 0 ? ` (${skippedRows.toLocaleString('pt-BR')} ignoradas)` : ''}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="search"
-                    value={previewFilter}
-                    onChange={(e) => {
-                      setPreviewFilter(e.target.value);
-                      setConfirmLargeImport(false);
-                    }}
-                    placeholder="Filtrar (ex: Cartão, Abadá)..."
-                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs w-48"
-                  />
                   <button
                     type="button"
                     disabled={importing}
                     onClick={() => {
                       setParsedRows(null);
+                      setSelectedIndices(new Set());
                       setConfirmLargeImport(false);
                     }}
                     className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 disabled:opacity-50"
@@ -454,7 +625,7 @@ export function CsvMarginsManager({
                   <button
                     type="button"
                     onClick={handleClickImportFiltered}
-                    disabled={importing || visiblePreviewRows.length === 0}
+                    disabled={importing || rowsToUpsert.length === 0}
                     className="px-4 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
                   >
                     {importing && importProgress?.mode === 'upsert' ? (
@@ -462,8 +633,159 @@ export function CsvMarginsManager({
                     ) : (
                       <CheckCircle2 className="w-3.5 h-3.5" />
                     )}
-                    Importar filtrados ({visiblePreviewRows.length.toLocaleString('pt-BR')})
+                    {selectedIndices.size > 0
+                      ? `Importar selecionados (${selectedIndices.size.toLocaleString('pt-BR')})`
+                      : `Importar filtrados (${visiblePreviewItems.length.toLocaleString('pt-BR')})`}
                   </button>
+                </div>
+              </div>
+
+              {/* Filter Panel */}
+              <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0B2D5B] uppercase tracking-wide">
+                    <Filter className="w-3.5 h-3.5 text-[#1351B4]" />
+                    Filtrar antes de colocar no site
+                  </span>
+                  <div className="flex items-center gap-3">
+                    {selectedIndices.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedIndices(new Set())}
+                        className="text-[11px] font-semibold text-[#1351B4] hover:underline"
+                      >
+                        Limpar seleção ({selectedIndices.size})
+                      </button>
+                    )}
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        onClick={clearFilters}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-[#0B2D5B]"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Limpar filtros
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  <input
+                    type="search"
+                    value={previewFilter}
+                    onChange={(e) => {
+                      setPreviewFilter(e.target.value);
+                      setPreviewLimit(PREVIEW_PAGE_SIZE);
+                      setConfirmLargeImport(false);
+                    }}
+                    placeholder="Incluir (ex: cartao 300g)"
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={excludeFilter}
+                    onChange={(e) => {
+                      setExcludeFilter(e.target.value);
+                      setPreviewLimit(PREVIEW_PAGE_SIZE);
+                      setConfirmLargeImport(false);
+                    }}
+                    placeholder="Excluir (ex: infantil, amostra)"
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                  />
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => {
+                      setCategoryFilter(e.target.value);
+                      setGroupFilter('Todos');
+                      setPreviewLimit(PREVIEW_PAGE_SIZE);
+                      setConfirmLargeImport(false);
+                    }}
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-700"
+                  >
+                    <option value="Todos">Todas as categorias ({parsedRows.length.toLocaleString('pt-BR')})</option>
+                    {categoryCounts.map(([cat, count]) => (
+                      <option key={cat} value={cat}>
+                        {cat} ({count.toLocaleString('pt-BR')})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={groupFilter}
+                    onChange={(e) => {
+                      setGroupFilter(e.target.value);
+                      setPreviewLimit(PREVIEW_PAGE_SIZE);
+                      setConfirmLargeImport(false);
+                    }}
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-700"
+                  >
+                    <option value="Todos">Todos os produtos FuturaIM</option>
+                    {productGroupOptions.map(([group, count]) => (
+                      <option key={group} value={group}>
+                        {group} ({count.toLocaleString('pt-BR')})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={qtyFilter}
+                      onChange={(e) => {
+                        setQtyFilter(e.target.value as QtyFilter);
+                        setPreviewLimit(PREVIEW_PAGE_SIZE);
+                        setConfirmLargeImport(false);
+                      }}
+                      className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-700"
+                    >
+                      <option value="all">Qualquer tiragem</option>
+                      <option value="1">1 unidade</option>
+                      <option value="2_100">2 a 100 un</option>
+                      <option value="101_500">101 a 500 un</option>
+                      <option value="501_1000">501 a 1.000 un</option>
+                      <option value="1001_plus">Acima de 1.000 un</option>
+                    </select>
+                    <div className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                      <span>Custo R$:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={minCost}
+                        onChange={(e) => {
+                          setMinCost(e.target.value);
+                          setPreviewLimit(PREVIEW_PAGE_SIZE);
+                          setConfirmLargeImport(false);
+                        }}
+                        placeholder="Mín"
+                        className="w-20 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs tabular-nums"
+                      />
+                      <span>até</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={maxCost}
+                        onChange={(e) => {
+                          setMaxCost(e.target.value);
+                          setPreviewLimit(PREVIEW_PAGE_SIZE);
+                          setConfirmLargeImport(false);
+                        }}
+                        placeholder="Máx"
+                        className="w-20 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={importAsHidden}
+                      onChange={(e) => setImportAsHidden(e.target.checked)}
+                    />
+                    Cadastrar novos como ocultos (revisar antes de publicar)
+                  </label>
                 </div>
               </div>
 
@@ -473,6 +795,8 @@ export function CsvMarginsManager({
                   type="button"
                   onClick={() => {
                     setPreviewScope('all');
+                    setGroupFilter('Todos');
+                    setPreviewLimit(PREVIEW_PAGE_SIZE);
                     setConfirmLargeImport(false);
                   }}
                   className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors tabular-nums ${
@@ -487,6 +811,8 @@ export function CsvMarginsManager({
                   type="button"
                   onClick={() => {
                     setPreviewScope('existing');
+                    setGroupFilter('Todos');
+                    setPreviewLimit(PREVIEW_PAGE_SIZE);
                     setConfirmLargeImport(false);
                   }}
                   className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors tabular-nums ${
@@ -501,6 +827,8 @@ export function CsvMarginsManager({
                   type="button"
                   onClick={() => {
                     setPreviewScope('new');
+                    setGroupFilter('Todos');
+                    setPreviewLimit(PREVIEW_PAGE_SIZE);
                     setConfirmLargeImport(false);
                   }}
                   className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors tabular-nums ${
@@ -543,7 +871,7 @@ export function CsvMarginsManager({
                 <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <p className="text-xs text-red-900">
                     Atenção: você está prestes a cadastrar{' '}
-                    <strong className="tabular-nums">{visibleNewSkuCount.toLocaleString('pt-BR')}</strong>{' '}
+                    <strong className="tabular-nums">{upsertNewSkuCount.toLocaleString('pt-BR')}</strong>{' '}
                     novos produtos de uma vez. Isso pode deixar o arquivo de catálogo e o painel mais lentos. Deseja continuar mesmo assim?
                   </p>
                   <div className="flex items-center gap-2 shrink-0">
@@ -556,7 +884,7 @@ export function CsvMarginsManager({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void runChunkedImport(visiblePreviewRows, 'upsert')}
+                      onClick={() => void runChunkedImport(rowsToUpsert, 'upsert')}
                       className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
                     >
                       Confirmar e enviar lotes
@@ -566,10 +894,18 @@ export function CsvMarginsManager({
               )}
             </div>
 
-            <div className="max-h-80 overflow-y-auto overflow-x-auto">
+            <div className="max-h-96 overflow-y-auto overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-white border-b border-slate-200 text-slate-500 sticky top-0">
+                <thead className="bg-white border-b border-slate-200 text-slate-500 sticky top-0 z-10">
                   <tr>
+                    <th className="py-2 px-3 w-8">
+                      <input
+                        type="checkbox"
+                        checked={allDisplayedSelected}
+                        onChange={toggleSelectDisplayed}
+                        aria-label="Selecionar linhas exibidas"
+                      />
+                    </th>
                     <th className="py-2 px-3 font-semibold">Ação</th>
                     <th className="py-2 px-3 font-semibold">Código / Produto</th>
                     <th className="py-2 px-3 font-semibold">Categoria</th>
@@ -580,7 +916,7 @@ export function CsvMarginsManager({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {visiblePreviewRows.slice(0, 150).map((row, idx) => {
+                  {displayedPageItems.map(({ idx, row }) => {
                     const existing = existingSkuMap.get(row.sku);
                     const oldTier = existing?.tiers.find((t) => t.quantity === row.quantity);
                     const marginPct = existing
@@ -592,13 +928,27 @@ export function CsvMarginsManager({
                       draftMargins.fixedFeePerItem,
                       draftMargins.roundingMode
                     );
+                    const checked = selectedIndices.has(idx);
                     return (
-                      <tr key={idx}>
+                      <tr
+                        key={idx}
+                        className={checked ? 'bg-blue-50/60' : 'hover:bg-slate-50'}
+                      >
+                        <td className="py-2 px-3">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleRowSelection(idx)}
+                            aria-label={`Selecionar ${row.sku}`}
+                          />
+                        </td>
                         <td className="py-2 px-3 whitespace-nowrap font-medium">
                           {existing ? (
                             <span className="text-[#1351B4]">Atualizar</span>
                           ) : (
-                            <span className="text-[#16A34A]">Novo</span>
+                            <span className="text-[#16A34A]">
+                              {importAsHidden ? 'Novo (oculto)' : 'Novo'}
+                            </span>
                           )}
                         </td>
                         <td className="py-2 px-3 min-w-[220px]">
@@ -626,10 +976,10 @@ export function CsvMarginsManager({
                   })}
                 </tbody>
               </table>
-              {visiblePreviewRows.length === 0 && (
+              {visiblePreviewItems.length === 0 && (
                 <p className="text-center text-xs text-slate-500 py-6">
                   Nenhuma linha encontrada com o filtro atual.
-                  {previewScope === 'existing' && scopeCounts.created > 0 && (
+                  {previewScope === 'existing' && scopeCounts.created > 0 ? (
                     <button
                       type="button"
                       onClick={() => setPreviewScope('all')}
@@ -637,14 +987,31 @@ export function CsvMarginsManager({
                     >
                       Ver todas as linhas
                     </button>
-                  )}
+                  ) : hasActiveFilters ? (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="ml-1.5 text-[#1351B4] font-semibold hover:underline"
+                    >
+                      Limpar filtros
+                    </button>
+                  ) : null}
                 </p>
               )}
-              {visiblePreviewRows.length > 150 && (
-                <p className="text-center text-[11px] text-slate-500 py-2 bg-[#F6F8FB] border-t border-slate-100 tabular-nums">
-                  Exibindo as primeiras 150 linhas na prévia. Todas as{' '}
-                  {visiblePreviewRows.length.toLocaleString('pt-BR')} linhas filtradas serão enviadas em lotes de {IMPORT_BATCH_SIZE} ao confirmar.
-                </p>
+              {visiblePreviewItems.length > previewLimit && (
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-2 px-4 py-2.5 bg-[#F6F8FB] border-t border-slate-100 text-[11px] text-slate-600">
+                  <span className="tabular-nums">
+                    Exibindo {previewLimit.toLocaleString('pt-BR')} de{' '}
+                    {visiblePreviewItems.length.toLocaleString('pt-BR')} linhas filtradas.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewLimit((prev) => prev + PREVIEW_PAGE_SIZE)}
+                    className="px-3 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-[#0B2D5B]"
+                  >
+                    Mostrar mais {PREVIEW_PAGE_SIZE}
+                  </button>
+                </div>
               )}
             </div>
           </div>

@@ -761,6 +761,7 @@ async function startServer() {
     const body = req.body as {
       filename?: string;
       mode?: 'update_only' | 'upsert';
+      newProductsActive?: boolean;
       isFinalBatch?: boolean;
       skipReturnProducts?: boolean;
       totalRows?: number;
@@ -784,6 +785,7 @@ async function startServer() {
     };
 
     const mode = body.mode === 'update_only' ? 'update_only' : 'upsert';
+    const newProductsActive = body.newProductsActive !== false;
     const isFinalBatch = body.isFinalBatch !== false;
     const skipReturnProducts = Boolean(body.skipReturnProducts);
     const incomingRows = Array.isArray(body.rows) ? body.rows : [];
@@ -915,7 +917,7 @@ async function startServer() {
               .sort((a, b) => a.quantity - b.quantity),
             customMarginPercent: null,
             featured: false,
-            active: true,
+            active: newProductsActive,
             supplierUrl: safeSupplierUrl(first.supplierUrl),
             updatedAt: nowIso,
           });
