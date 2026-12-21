@@ -8,6 +8,14 @@ import type {
 } from '../src/types.ts';
 import { formatBRL, getTierSalePrice } from '../src/lib/pricing.ts';
 import { formatPickupAddress } from './evolution.ts';
+import {
+  extractOpenAIErrorMessage,
+  generateOpenAIProductCopy,
+  generateOpenAIProductImage,
+  generateOpenAISalesReportInsights,
+  generateOpenAIVirtualAttendantReply,
+  shouldUseOpenAI,
+} from './openai.ts';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -21,6 +29,9 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 export function extractGeminiErrorMessage(err: unknown): { status: number; message: string } {
+  if (shouldUseOpenAI() || (err instanceof Error && err.message.includes('OPENAI'))) {
+    return extractOpenAIErrorMessage(err);
+  }
   const raw = err instanceof Error ? err.message : String(err);
   const lower = raw.toLowerCase();
   if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
@@ -50,6 +61,9 @@ export async function generateProductCopy(input: {
   finishing?: string;
   size?: string;
 }): Promise<{ shortDescription: string; description: string }> {
+  if (shouldUseOpenAI()) {
+    return generateOpenAIProductCopy(input);
+  }
   const ai = getGeminiClient();
   const prompt = [
     `Crie uma descrição comercial persuasiva em português do Brasil (estilo FuturaIM / gráfica online profissional) para o seguinte produto:`,
@@ -101,6 +115,9 @@ export async function generateProductCatalogImage(input: {
   finishing?: string;
   size?: string;
 }): Promise<{ imageUrl: string }> {
+  if (shouldUseOpenAI()) {
+    return generateOpenAIProductImage(input);
+  }
   const ai = getGeminiClient();
   const prompt = `Studio commercial product photography of ${input.name} (${input.category}), material ${input.paper || 'premium coated print stock'}, finishing ${input.finishing || 'sharp professional finish'}, size ${input.size || 'standard print format'}. Arranged cleanly on a minimalist bright cool-gray seamless studio surface, subtle navy blue and warm orange brand accents in the printed artwork, crisp soft diffused lighting, shallow depth of field, 8k e-commerce print shop catalog photography. No floating UI, no watermarks.`;
 
@@ -155,6 +172,9 @@ export async function generateVirtualAttendantReply(
   customerName: string,
   customerPhone: string
 ): Promise<AttendantResponse> {
+  if (shouldUseOpenAI()) {
+    return generateOpenAIVirtualAttendantReply(data, history, incomingText, customerName, customerPhone);
+  }
   const ai = getGeminiClient();
   const catalogContext = buildCatalogContext(data.products, data);
   const paymentList = data.settings.paymentMethods
@@ -242,6 +262,9 @@ export async function generateVirtualAttendantReply(
 }
 
 export async function generateSalesReportInsights(orders: Order[], products: Product[]): Promise<string> {
+  if (shouldUseOpenAI()) {
+    return generateOpenAISalesReportInsights(orders, products);
+  }
   const ai = getGeminiClient();
   const activeOrders = orders.filter((o) => o.status !== 'cancelado');
   const revenue = activeOrders.reduce((acc, o) => acc + o.total, 0);
