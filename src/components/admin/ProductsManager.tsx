@@ -573,7 +573,12 @@ export function ProductsManager({
                         <div className="min-w-0">
                           <p className="font-semibold text-[#0B2D5B] line-clamp-1">{p.name}</p>
                           <p className="text-[11px] font-mono text-slate-500">
-                            {p.sku} · {p.tiers.length} tiragens
+                            {p.sku} ·{' '}
+                            {p.tiers.length === 0
+                              ? 'sem tiragem'
+                              : p.tiers.length === 1
+                                ? `${p.tiers[0].quantity.toLocaleString('pt-BR')} un`
+                                : `${p.tiers.length} faixas (${Math.min(...p.tiers.map((t) => t.quantity)).toLocaleString('pt-BR')}–${Math.max(...p.tiers.map((t) => t.quantity)).toLocaleString('pt-BR')} un)`}
                           </p>
                         </div>
                       </div>
