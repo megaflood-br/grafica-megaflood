@@ -25,10 +25,30 @@ import type {
   StoreSettings,
 } from '../types';
 import { ORDER_STATUS_LABELS, PRODUCT_CATEGORIES } from '../types';
-import { formatBRL, formatDateBR } from '../lib/pricing';
+import {
+  formatBRL,
+  formatDateBR,
+  formatTierVariationLabel,
+  getTierEffectiveAttr,
+  getTierVariationSummary,
+  type VariationAttrKey,
+} from '../lib/pricing';
 import { HERO_IMAGE_URL } from '../lib/seedData';
 import { getCategoryIcon, getTrustIcon } from '../lib/icons';
 import { ImageWithFallback } from './ImageWithFallback';
+
+export interface PublicProductTier {
+  id?: string;
+  quantity: number;
+  salePrice: number;
+  colors?: string;
+  finishing?: string;
+  paper?: string;
+  size?: string;
+  productionDays?: string;
+  label?: string;
+  sku?: string;
+}
 
 export interface PublicProduct {
   id: string;
@@ -42,7 +62,7 @@ export interface PublicProduct {
   featured: boolean;
   active: boolean;
   updatedAt: string;
-  tiers: Array<{ quantity: number; salePrice: number }>;
+  tiers: PublicProductTier[];
 }
 
 interface TrackedOrder {
@@ -56,7 +76,7 @@ interface TrackedOrder {
   statusLabel: string;
   createdAt: string;
   updatedAt: string;
-  items: Array<{ name: string; quantity: number; unitTotalPrice: number }>;
+  items: Array<{ name: string; quantity: number; unitTotalPrice: number; variationLabel?: string }>;
   history: Array<{ status: OrderStatus; statusLabel: string; at: string; note: string }>;
 }
 
@@ -67,7 +87,6 @@ interface StorefrontProps {
   onAddToCart: (item: CartItem) => void;
   onRemoveFromCart: (key: string) => void;
   onClearCart: () => void;
-  onOpenAdmin: () => void;
   onOpenWhatsApp: (initialPrompt?: string) => void;
   onToast: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -87,7 +106,6 @@ export function Storefront({
   onAddToCart,
   onRemoveFromCart,
   onClearCart,
-  onOpenAdmin,
   onOpenWhatsApp,
   onToast,
 }: StorefrontProps) {
@@ -198,26 +216,96 @@ export function Storefront({
     setArtworkNote('');
   }
 
-  function handleAddActiveProduct() {
+  const activeVariationAttrs = useMemo(() => {
+    if (!activeProduct) return [];
+    return getTierVariationSummary(activeProduct.tiers, activeProduct.specs).attrs;
+  }, [activeProduct]);
+
+  const activeTier: PublicProductTier | undefined = activeProduct
+    ? activeProduct.tiers[selectedTierIdx] || activeProduct.tiers[0]
+    : undefined;
+
+  const matchingQtyTierEntries = useMemo(() => {
+    if (!activeProduct) return [];
+    const current = activeProduct.tiers[selectedTierIdx] || activeProduct.tiers[0];
+    if (!current || activeVariationAttrs.length === 0) {
+      return activeProduct.tiers.map((tier, idx) => ({ tier, idx }));
+    }
+    return activeProduct.tiers
+      .map((tier, idx) => ({ tier, idx }))
+      .filter(({ tier }) =>
+        activeVariationAttrs.every(
+          (attr) =>
+            getTierEffectiveAttr(tier, activeProduct.specs, attr.key).toLowerCase() ===
+            getTierEffectiveAttr(current, activeProduct.specs, attr.key).toLowerCase()
+        )
+      );
+  }, [activeProduct, selectedTierIdx, activeVariationAttrs]);
+
+  function handleSelectVariationAttr(attrKey: VariationAttrKey, value: string) {
     if (!activeProduct) return;
-    const tier = activeProduct.tiers[selectedTierIdx] || activeProduct.tiers[0];
-    if (!tier) return;
+    const current = activeProduct.tiers[selectedTierIdx] || activeProduct.tiers[0];
+    const targetNorm = value.trim().toLowerCase();
+    const candidates = activeProduct.tiers
+      .map((tier, idx) => ({ tier, idx }))
+      .filter(
+        ({ tier }) =>
+          getTierEffectiveAttr(tier, activeProduct.specs, attrKey).toLowerCase() === targetNorm
+      );
+    if (candidates.length === 0) return;
+
+    // Score candidates to preserve as many other selected attributes and the same quantity as possible
+    let best = candidates[0];
+    let bestScore = -1;
+    for (const cand of candidates) {
+      let score = 0;
+      if (current) {
+        for (const attr of activeVariationAttrs) {
+          if (attr.key === attrKey) continue;
+          if (
+            getTierEffectiveAttr(cand.tier, activeProduct.specs, attr.key).toLowerCase() ===
+            getTierEffectiveAttr(current, activeProduct.specs, attr.key).toLowerCase()
+          ) {
+            score += 4;
+          }
+        }
+        if (cand.tier.quantity === current.quantity) score += 2;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = cand;
+      }
+    }
+    setSelectedTierIdx(best.idx);
+  }
+
+  function handleAddActiveProduct() {
+    if (!activeProduct || !activeTier) return;
+    const variationLabel = formatTierVariationLabel(activeTier) || undefined;
     onAddToCart({
-      key: `${activeProduct.id}-${tier.quantity}-${Date.now()}`,
+      key: `${activeProduct.id}-${activeTier.id || selectedTierIdx}-${Date.now()}`,
       productId: activeProduct.id,
-      sku: activeProduct.sku,
+      tierId: activeTier.id,
+      sku: activeTier.sku || activeProduct.sku,
       name: activeProduct.name,
       category: activeProduct.category,
       imageUrl: activeProduct.imageUrl,
-      quantity: tier.quantity,
+      quantity: activeTier.quantity,
       costPrice: 0,
-      salePrice: tier.salePrice,
+      salePrice: activeTier.salePrice,
       artworkNote: artworkNote.trim(),
-      finishing: activeProduct.specs.finishing,
+      finishing: activeTier.finishing || activeProduct.specs.finishing,
+      colors: activeTier.colors,
+      paper: activeTier.paper,
+      size: activeTier.size,
+      label: activeTier.label,
+      variationLabel,
     });
     setActiveProduct(null);
     setCartOpen(true);
-    onToast(`${activeProduct.name} (${tier.quantity} un) adicionado ao carrinho.`);
+    onToast(
+      `${activeProduct.name} (${activeTier.quantity} un${variationLabel ? ` · ${variationLabel}` : ''}) adicionado ao carrinho.`
+    );
   }
 
   async function handleCheckoutSubmit(e: React.FormEvent) {
@@ -238,7 +326,13 @@ export function Storefront({
           notes: checkoutNotes.trim(),
           items: cart.map((it) => ({
             productId: it.productId,
+            tierId: it.tierId,
             quantity: it.quantity,
+            colors: it.colors,
+            finishing: it.finishing,
+            paper: it.paper,
+            size: it.size,
+            label: it.label,
             artworkNote: it.artworkNote,
           })),
         }),
@@ -368,13 +462,6 @@ export function Storefront({
             >
               Atendimento
             </button>
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="hover:text-[#0B2D5B] transition-colors whitespace-nowrap shrink-0"
-            >
-              Admin
-            </button>
           </nav>
 
           {/* Zone 3: 1 primary action */}
@@ -432,16 +519,6 @@ export function Storefront({
               className="text-left px-3 py-2.5 rounded-lg text-sm font-medium text-slate-800 hover:bg-slate-50"
             >
               Atendimento WhatsApp
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                onOpenAdmin();
-              }}
-              className="text-left px-3 py-2.5 rounded-lg text-sm font-medium text-[#1351B4] hover:bg-blue-50"
-            >
-              Painel Administrativo
             </button>
           </div>
         )}
@@ -558,6 +635,9 @@ export function Storefront({
                               <li key={i} className="flex justify-between gap-2 text-sm text-slate-700">
                                 <span className="truncate">
                                   {it.quantity} un · {it.name}
+                                  {it.variationLabel ? (
+                                    <span className="text-xs text-slate-500"> ({it.variationLabel})</span>
+                                  ) : null}
                                 </span>
                                 <span className="tabular-nums font-medium shrink-0">
                                   {formatBRL(it.unitTotalPrice)}
@@ -750,7 +830,10 @@ export function Storefront({
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                     {filteredProducts.slice(0, visibleCount).map((product) => {
-                    const lowest = product.tiers[0];
+                    const lowest = product.tiers.length
+                      ? [...product.tiers].sort((a, b) => a.salePrice - b.salePrice)[0]
+                      : undefined;
+                    const varSummary = getTierVariationSummary(product.tiers, product.specs);
                     return (
                       <article
                         key={product.id}
@@ -798,6 +881,7 @@ export function Storefront({
                             <div>
                               <p className="text-[11px] text-slate-500">
                                 A partir de ({lowest?.quantity ?? 1} un)
+                                {varSummary.attrs.length > 0 ? ` · ${product.tiers.length} opções` : ''}
                               </p>
                               <p
                                 className="text-lg font-extrabold tabular-nums leading-tight"
@@ -945,9 +1029,6 @@ export function Storefront({
             >
               Rastrear Pedido
             </button>
-            <button type="button" onClick={onOpenAdmin} className="hover:text-white transition-colors">
-              Painel Admin
-            </button>
           </div>
         </div>
       </footer>
@@ -975,7 +1056,7 @@ export function Storefront({
               <div className="text-xs text-slate-500">
                 <span>{activeProduct.category}</span>
                 <span aria-hidden="true"> · </span>
-                <span className="font-mono">{activeProduct.sku}</span>
+                <span className="font-mono">{activeTier?.sku || activeProduct.sku}</span>
               </div>
               <button
                 type="button"
@@ -1000,24 +1081,40 @@ export function Storefront({
                   <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
                     <div>
                       <dt className="text-slate-500">Papel / Material</dt>
-                      <dd className="font-medium text-slate-900">{activeProduct.specs.paper}</dd>
+                      <dd className="font-medium text-slate-900">
+                        {activeTier?.paper || activeProduct.specs.paper}
+                      </dd>
                     </div>
                     <div>
-                      <dt className="text-slate-500">Cores</dt>
-                      <dd className="font-medium text-slate-900">{activeProduct.specs.colors}</dd>
+                      <dt className="text-slate-500">Impressão / Cores</dt>
+                      <dd className="font-medium text-slate-900">
+                        {activeTier?.colors || activeProduct.specs.colors}
+                      </dd>
                     </div>
                     <div>
                       <dt className="text-slate-500">Acabamento</dt>
-                      <dd className="font-medium text-slate-900">{activeProduct.specs.finishing}</dd>
+                      <dd className="font-medium text-slate-900">
+                        {activeTier?.finishing || activeProduct.specs.finishing}
+                      </dd>
                     </div>
                     <div>
                       <dt className="text-slate-500">Formato</dt>
-                      <dd className="font-medium text-slate-900">{activeProduct.specs.size}</dd>
+                      <dd className="font-medium text-slate-900">
+                        {activeTier?.size || activeProduct.specs.size}
+                      </dd>
                     </div>
                     <div>
                       <dt className="text-slate-500">Prazo de produção</dt>
-                      <dd className="font-medium text-slate-900">{activeProduct.specs.productionDays}</dd>
+                      <dd className="font-medium text-slate-900">
+                        {activeTier?.productionDays || activeProduct.specs.productionDays}
+                      </dd>
                     </div>
+                    {activeTier?.label && (
+                      <div>
+                        <dt className="text-slate-500">Opção</dt>
+                        <dd className="font-medium text-slate-900">{activeTier.label}</dd>
+                      </div>
+                    )}
                   </dl>
                 </div>
               </div>
@@ -1028,15 +1125,49 @@ export function Storefront({
                 </h2>
                 <p className="text-sm text-slate-600 mt-2 leading-relaxed">{activeProduct.description}</p>
 
+                {activeVariationAttrs.length > 0 && (
+                  <div className="mt-5 space-y-4">
+                    {activeVariationAttrs.map((attr) => {
+                      const selectedVal = activeTier
+                        ? getTierEffectiveAttr(activeTier, activeProduct.specs, attr.key)
+                        : '';
+                      return (
+                        <div key={attr.key}>
+                          <p className="text-xs font-semibold text-slate-700 mb-2">{attr.label}</p>
+                          <div className="flex flex-wrap gap-2">
+                            {attr.values.map((val) => {
+                              const isSelected = val.toLowerCase() === selectedVal.toLowerCase();
+                              return (
+                                <button
+                                  key={val}
+                                  type="button"
+                                  onClick={() => handleSelectVariationAttr(attr.key, val)}
+                                  className={`px-3 py-2 rounded-lg border text-xs font-semibold transition-colors ${
+                                    isSelected
+                                      ? 'border-[#1351B4] bg-[#1351B4] text-white'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                                  }`}
+                                >
+                                  {val}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="mt-5">
                   <p className="text-xs font-semibold text-slate-700 mb-2">Selecione a quantidade (tiragem)</p>
                   <div className="grid grid-cols-2 gap-2">
-                    {activeProduct.tiers.map((tier, idx) => {
+                    {matchingQtyTierEntries.map(({ tier, idx }) => {
                       const active = idx === selectedTierIdx;
                       const perUnit = tier.salePrice / tier.quantity;
                       return (
                         <button
-                          key={tier.quantity}
+                          key={tier.id || `${tier.quantity}-${idx}`}
                           type="button"
                           onClick={() => setSelectedTierIdx(idx)}
                           className={`p-3 rounded-lg border text-left transition-colors ${
@@ -1046,7 +1177,7 @@ export function Storefront({
                           }`}
                         >
                           <p className="text-sm font-bold text-[#0B2D5B] tabular-nums">
-                            {tier.quantity} un
+                            {tier.quantity.toLocaleString('pt-BR')} un
                           </p>
                           <p className="text-sm font-extrabold text-[#FF5A1F] tabular-nums">
                             {formatBRL(tier.salePrice)}
@@ -1076,9 +1207,16 @@ export function Storefront({
 
                 <div className="mt-auto pt-6 space-y-2.5">
                   <div className="flex items-baseline justify-between pb-2">
-                    <span className="text-xs text-slate-600">Total selecionado</span>
+                    <div>
+                      <span className="text-xs text-slate-600 block">Total selecionado</span>
+                      {activeTier && formatTierVariationLabel(activeTier) && (
+                        <span className="text-[11px] text-slate-500">
+                          {formatTierVariationLabel(activeTier)}
+                        </span>
+                      )}
+                    </div>
                     <span className="text-2xl font-extrabold text-[#0B2D5B] tabular-nums">
-                      {formatBRL((activeProduct.tiers[selectedTierIdx] || activeProduct.tiers[0])?.salePrice ?? 0)}
+                      {formatBRL(activeTier?.salePrice ?? 0)}
                     </span>
                   </div>
                   <button
@@ -1092,10 +1230,11 @@ export function Storefront({
                   <button
                     type="button"
                     onClick={() => {
-                      const tier = activeProduct.tiers[selectedTierIdx] || activeProduct.tiers[0];
+                      if (!activeTier) return;
+                      const varText = formatTierVariationLabel(activeTier);
                       setActiveProduct(null);
                       onOpenWhatsApp(
-                        `Olá! Gostaria de confirmar o pedido de ${tier.quantity} un de ${activeProduct.name} (${activeProduct.sku}).`
+                        `Olá! Gostaria de confirmar o pedido de ${activeTier.quantity} un de ${activeProduct.name}${varText ? ` (${varText})` : ''} — ${activeTier.sku || activeProduct.sku}.`
                       );
                     }}
                     className="w-full py-2.5 px-4 rounded-lg border border-slate-300 hover:border-[#0B2D5B] text-[#0B2D5B] text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2"
@@ -1193,8 +1332,13 @@ export function Storefront({
                           {it.name}
                         </p>
                         <p className="text-xs text-slate-500 tabular-nums mt-0.5">
-                          {it.quantity} un · {formatBRL(it.salePrice)}
+                          {it.quantity.toLocaleString('pt-BR')} un · {formatBRL(it.salePrice)}
                         </p>
+                        {it.variationLabel && (
+                          <p className="text-[11px] font-medium text-[#1351B4] mt-0.5">
+                            {it.variationLabel}
+                          </p>
+                        )}
                         {it.artworkNote && (
                           <p className="text-[11px] text-slate-500 truncate mt-0.5">Arte: {it.artworkNote}</p>
                         )}

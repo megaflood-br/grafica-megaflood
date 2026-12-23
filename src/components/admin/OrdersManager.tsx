@@ -17,7 +17,7 @@ import type {
   WhatsAppDispatchLog,
 } from '../../types';
 import { ORDER_STATUS_LABELS } from '../../types';
-import { formatBRL, formatDateBR } from '../../lib/pricing';
+import { formatBRL, formatDateBR, formatTierVariationLabel } from '../../lib/pricing';
 
 interface OrdersManagerProps {
   orders: Order[];
@@ -63,7 +63,7 @@ export function OrdersManager({
   const [mName, setMName] = useState('');
   const [mPhone, setMPhone] = useState('');
   const [mProductId, setMProductId] = useState(products[0]?.id || '');
-  const [mQty, setMQty] = useState<number>(products[0]?.tiers[0]?.quantity || 1000);
+  const [mTierIdx, setMTierIdx] = useState<number>(0);
   const [mDelivery, setMDelivery] = useState<'retirada' | 'entrega'>('retirada');
   const [mAddress, setMAddress] = useState('');
   const [mPayment, setMPayment] = useState(
@@ -158,7 +158,13 @@ export function OrdersManager({
           deliveryAddress: mDelivery === 'entrega' ? mAddress.trim() : undefined,
           paymentMethod: mPayment,
           productId: mProductId,
-          quantity: mQty,
+          tierId: selectedManualProduct?.tiers[mTierIdx]?.id,
+          quantity: selectedManualProduct?.tiers[mTierIdx]?.quantity || 1,
+          colors: selectedManualProduct?.tiers[mTierIdx]?.colors,
+          finishing: selectedManualProduct?.tiers[mTierIdx]?.finishing,
+          paper: selectedManualProduct?.tiers[mTierIdx]?.paper,
+          size: selectedManualProduct?.tiers[mTierIdx]?.size,
+          label: selectedManualProduct?.tiers[mTierIdx]?.label,
           notes: mNotes.trim(),
         }),
       });
@@ -450,6 +456,9 @@ export function OrdersManager({
                         </span>
                         <span className="font-bold tabular-nums">{formatBRL(it.unitTotalPrice)}</span>
                       </div>
+                      {it.variationLabel && (
+                        <p className="text-[11px] font-medium text-[#1351B4] mt-0.5">{it.variationLabel}</p>
+                      )}
                       <p className="text-slate-500 mt-0.5 tabular-nums">
                         SKU: {it.sku} · Custo: {formatBRL(it.costPrice)}
                       </p>
@@ -565,8 +574,7 @@ export function OrdersManager({
                   onChange={(e) => {
                     const id = e.target.value;
                     setMProductId(id);
-                    const p = products.find((x) => x.id === id);
-                    if (p?.tiers[0]) setMQty(p.tiers[0].quantity);
+                    setMTierIdx(0);
                   }}
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
                 >
@@ -579,17 +587,20 @@ export function OrdersManager({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Tiragem</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Tiragem / Variação</label>
                   <select
-                    value={mQty}
-                    onChange={(e) => setMQty(Number(e.target.value))}
+                    value={mTierIdx}
+                    onChange={(e) => setMTierIdx(Number(e.target.value))}
                     className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white tabular-nums"
                   >
-                    {(selectedManualProduct?.tiers || []).map((t) => (
-                      <option key={t.quantity} value={t.quantity}>
-                        {t.quantity} un
-                      </option>
-                    ))}
+                    {(selectedManualProduct?.tiers || []).map((t, idx) => {
+                      const varText = formatTierVariationLabel(t);
+                      return (
+                        <option key={t.id || idx} value={idx}>
+                          {t.quantity} un{varText ? ` — ${varText}` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
                 <div>

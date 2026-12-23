@@ -6,7 +6,7 @@ import type {
   ProductCategory,
   WhatsAppMessage,
 } from '../src/types.ts';
-import { formatBRL, getTierSalePrice } from '../src/lib/pricing.ts';
+import { formatBRL, formatTierVariationLabel, getTierSalePrice } from '../src/lib/pricing.ts';
 import { formatPickupAddress } from './evolution.ts';
 import {
   extractOpenAIErrorMessage,
@@ -158,7 +158,10 @@ function buildCatalogContext(products: Product[], data: AppData): string {
     .filter((p) => p.active)
     .map((p) => {
       const tiersText = p.tiers
-        .map((t) => `${t.quantity}un = ${formatBRL(getTierSalePrice(t.costPrice, p, data.margins))}`)
+        .map((t) => {
+          const v = formatTierVariationLabel(t);
+          return `${t.quantity}un${v ? ` [${v}]` : ''} = ${formatBRL(getTierSalePrice(t.costPrice, p, data.margins))}`;
+        })
         .join(' | ');
       return `- SKU: ${p.sku} | ${p.name} (${p.category}) | ${p.specs.paper}, ${p.specs.colors}, ${p.specs.finishing}, ${p.specs.size}, prazo ${p.specs.productionDays} | Valores: ${tiersText}`;
     })

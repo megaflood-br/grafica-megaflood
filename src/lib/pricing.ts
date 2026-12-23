@@ -1,5 +1,96 @@
-import type { MarginSettings, Product, ProductCategory, RoundingMode } from '../types';
+import type {
+  MarginSettings,
+  PriceTier,
+  Product,
+  ProductCategory,
+  ProductSpecs,
+  RoundingMode,
+} from '../types';
 import { PRODUCT_CATEGORIES } from '../types';
+
+export const COMMON_COLOR_OPTIONS = [
+  '4x0 (Só Frente)',
+  '4x4 (Frente e Verso)',
+  '4x1 (Frente cor / Verso P&B)',
+  '1x0 (Só Frente P&B)',
+  '1x1 (Frente e Verso P&B)',
+];
+
+export type VariationAttrKey = 'colors' | 'paper' | 'finishing' | 'size' | 'label';
+
+export const VARIATION_ATTR_LABELS: Record<VariationAttrKey, string> = {
+  colors: 'Impressão / Lados',
+  paper: 'Papel / Material',
+  finishing: 'Acabamento',
+  size: 'Tamanho / Formato',
+  label: 'Opção extra',
+};
+
+export interface TierLike {
+  id?: string;
+  quantity: number;
+  colors?: string;
+  paper?: string;
+  finishing?: string;
+  size?: string;
+  label?: string;
+  productionDays?: string;
+  sku?: string;
+}
+
+export function formatTierVariationLabel(tier: TierLike): string {
+  return [tier.colors, tier.paper, tier.finishing, tier.size, tier.label]
+    .map((v) => (v || '').trim())
+    .filter(Boolean)
+    .join(' · ');
+}
+
+export function getTierEffectiveAttr(
+  tier: TierLike,
+  specs: Partial<ProductSpecs> | undefined,
+  attr: VariationAttrKey
+): string {
+  const own = (tier[attr] || '').trim();
+  if (own) return own;
+  if (attr === 'label') return '';
+  return (specs?.[attr] || '').trim();
+}
+
+export function getTierVariationSummary(
+  tiers: TierLike[],
+  specs?: Partial<ProductSpecs>
+): { attrs: Array<{ key: VariationAttrKey; label: string; values: string[] }> } {
+  const keys: VariationAttrKey[] = ['colors', 'paper', 'finishing', 'size', 'label'];
+  const attrs: Array<{ key: VariationAttrKey; label: string; values: string[] }> = [];
+  for (const key of keys) {
+    const seen = new Map<string, string>();
+    for (const t of tiers) {
+      const val = getTierEffectiveAttr(t, specs, key);
+      if (!val) continue;
+      const norm = val.toLowerCase();
+      if (!seen.has(norm)) seen.set(norm, val);
+    }
+    if (seen.size >= 2) {
+      attrs.push({ key, label: VARIATION_ATTR_LABELS[key], values: Array.from(seen.values()) });
+    }
+  }
+  return { attrs };
+}
+
+export function getDistinctTierLabelsForProduct(
+  tiers: PriceTier[] | TierLike[],
+  attr: VariationAttrKey,
+  specs?: Partial<ProductSpecs>
+): string[] {
+  const seen = new Map<string, string>();
+  for (const t of tiers) {
+    const val = getTierEffectiveAttr(t, specs, attr);
+    if (!val) continue;
+    const norm = val.toLowerCase();
+    if (!seen.has(norm)) seen.set(norm, val);
+  }
+  return Array.from(seen.values());
+}
 
 export function formatBRL(value: number): string {
   return new Intl.NumberFormat('pt-BR', {

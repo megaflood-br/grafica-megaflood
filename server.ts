@@ -18,7 +18,7 @@ import type {
   WhatsAppMessage,
 } from './src/types.ts';
 import { ORDER_STATUS_LABELS, PRODUCT_CATEGORIES } from './src/types.ts';
-import { formatBRL, getTierSalePrice } from './src/lib/pricing.ts';
+import { formatBRL, formatTierVariationLabel, getTierSalePrice } from './src/lib/pricing.ts';
 import {
   claimAdminPasscode,
   getAdminMode,
@@ -80,11 +80,22 @@ function sanitizePublicCatalog(data: AppData) {
       updatedAt: p.updatedAt,
       // Omit costPrice from public storefront payload
       tiers: p.tiers
-        .map((t) => ({
-          quantity: t.quantity,
-          salePrice: getTierSalePrice(t.costPrice, p, data.margins),
-        }))
-        .sort((a, b) => a.quantity - b.quantity),
+        .map((t) => {
+          const salePrice = getTierSalePrice(t.costPrice, p, data.margins);
+          return {
+            id: t.id,
+            quantity: t.quantity,
+            salePrice,
+            colors: t.colors,
+            finishing: t.finishing,
+            paper: t.paper,
+            size: t.size,
+            productionDays: t.productionDays,
+            label: t.label,
+            sku: t.sku,
+          };
+        })
+        .sort((a, b) => a.quantity - b.quantity || a.salePrice - b.salePrice),
     }));
 
   return {
@@ -105,8 +116,65 @@ function verifyWebhookSecret(req: Request): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-function findBestTier(product: Product, desiredQty: number) {
+interface TierMatchCriteria {
+  tierId?: string;
+  colors?: string;
+  finishing?: string;
+  paper?: string;
+  size?: string;
+  label?: string;
+}
+
+function normAttr(val: string | undefined): string {
+  return (val || '').trim().toLowerCase();
+}
+
+function findBestTier(product: Product, desiredQty: number, criteria?: TierMatchCriteria) {
   if (!product.tiers.length) return null;
+
+  if (criteria?.tierId) {
+    const byId = product.tiers.find((t) => t.id && t.id === criteria.tierId);
+    if (byId) return byId;
+  }
+
+  const hasCriteria = Boolean(
+    criteria && (criteria.colors || criteria.finishing || criteria.paper || criteria.size || criteria.label)
+  );
+  if (hasCriteria && criteria) {
+    const matchVariation = product.tiers.filter((t) => {
+      if (criteria.colors && normAttr(t.colors || product.specs.colors) !== normAttr(criteria.colors)) {
+        return false;
+      }
+      if (
+        criteria.finishing &&
+        normAttr(t.finishing || product.specs.finishing) !== normAttr(criteria.finishing)
+      ) {
+        return false;
+      }
+      if (criteria.paper && normAttr(t.paper || product.specs.paper) !== normAttr(criteria.paper)) {
+        return false;
+      }
+      if (criteria.size && normAttr(t.size || product.specs.size) !== normAttr(criteria.size)) {
+        return false;
+      }
+      if (criteria.label && normAttr(t.label) !== normAttr(criteria.label)) {
+        return false;
+      }
+      return true;
+    });
+    if (matchVariation.length > 0) {
+      const exactVarQty = matchVariation.find((t) => t.quantity === desiredQty);
+      if (exactVarQty) return exactVarQty;
+      let closestVar = matchVariation[0];
+      for (const t of matchVariation) {
+        if (Math.abs(t.quantity - desiredQty) < Math.abs(closestVar.quantity - desiredQty)) {
+          closestVar = t;
+        }
+      }
+      return closestVar;
+    }
+  }
+
   const sorted = [...product.tiers].sort((a, b) => a.quantity - b.quantity);
   const exact = sorted.find((t) => t.quantity === desiredQty);
   if (exact) return exact;
@@ -361,6 +429,7 @@ async function startServer() {
         name: it.name,
         quantity: it.quantity,
         unitTotalPrice: it.unitTotalPrice,
+        variationLabel: it.variationLabel,
       })),
       history: ord.history.map((h) => ({
         status: h.status,
@@ -383,7 +452,17 @@ async function startServer() {
         deliveryAddress?: string;
         paymentMethod?: string;
         notes?: string;
-        items?: Array<{ productId: string; quantity: number; artworkNote?: string }>;
+        items?: Array<{
+          productId: string;
+          quantity: number;
+          artworkNote?: string;
+          tierId?: string;
+          colors?: string;
+          finishing?: string;
+          paper?: string;
+          size?: string;
+          label?: string;
+        }>;
       };
 
       const customerName = String(body.customerName || '').trim().slice(0, 120);
@@ -414,19 +493,28 @@ async function startServer() {
       for (const reqItem of body.items) {
         const prod = data.products.find((p) => p.id === reqItem.productId && p.active);
         if (!prod) continue;
-        const tier = findBestTier(prod, Number(reqItem.quantity) || 1);
+        const tier = findBestTier(prod, Number(reqItem.quantity) || 1, {
+          tierId: typeof reqItem.tierId === 'string' ? reqItem.tierId.trim() : undefined,
+          colors: typeof reqItem.colors === 'string' ? reqItem.colors.trim() : undefined,
+          finishing: typeof reqItem.finishing === 'string' ? reqItem.finishing.trim() : undefined,
+          paper: typeof reqItem.paper === 'string' ? reqItem.paper.trim() : undefined,
+          size: typeof reqItem.size === 'string' ? reqItem.size.trim() : undefined,
+          label: typeof reqItem.label === 'string' ? reqItem.label.trim() : undefined,
+        });
         if (!tier) continue;
         const salePrice = getTierSalePrice(tier.costPrice, prod, data.margins);
         subtotal += salePrice;
         totalCost += tier.costPrice;
+        const variationLabel = formatTierVariationLabel(tier) || undefined;
         orderItems.push({
           productId: prod.id,
-          sku: prod.sku,
+          sku: tier.sku || prod.sku,
           name: prod.name,
           quantity: tier.quantity,
           costPrice: tier.costPrice,
           unitTotalPrice: salePrice,
           artworkNote: String(reqItem.artworkNote || '').trim().slice(0, 220),
+          variationLabel,
         });
       }
 
@@ -660,14 +748,29 @@ async function startServer() {
     const category = PRODUCT_CATEGORIES.includes(body.category as ProductCategory)
       ? (body.category as ProductCategory)
       : 'Cartões de Visita';
+    const cleanOpt = (val: unknown, max: number): string | undefined => {
+      const s = typeof val === 'string' ? val.trim().slice(0, max) : '';
+      return s || undefined;
+    };
     const tiers = Array.isArray(body.tiers)
       ? body.tiers
-          .map((t) => ({
-            quantity: Math.max(1, Math.round(Number(t.quantity) || 1)),
-            costPrice: Math.max(0.01, Math.round((Number(t.costPrice) || 0) * 100) / 100),
-          }))
+          .map((t) => {
+            const rawId = cleanOpt(t.id, 40);
+            return {
+              id: rawId || `tier-${crypto.randomUUID().slice(0, 8)}`,
+              quantity: Math.max(1, Math.round(Number(t.quantity) || 1)),
+              costPrice: Math.max(0.01, Math.round((Number(t.costPrice) || 0) * 100) / 100),
+              colors: cleanOpt(t.colors, 80),
+              finishing: cleanOpt(t.finishing, 100),
+              paper: cleanOpt(t.paper, 80),
+              size: cleanOpt(t.size, 60),
+              productionDays: cleanOpt(t.productionDays, 50),
+              label: cleanOpt(t.label, 80),
+              sku: cleanOpt(t.sku, 40)?.toUpperCase(),
+            };
+          })
           .filter((t) => Number.isFinite(t.costPrice) && t.costPrice > 0)
-          .sort((a, b) => a.quantity - b.quantity)
+          .sort((a, b) => a.quantity - b.quantity || a.costPrice - b.costPrice)
       : [];
     if (tiers.length === 0) {
       res.status(400).json({ error: 'Adicione pelo menos uma faixa de tiragem e preço de custo.' });
@@ -904,13 +1007,63 @@ async function startServer() {
 
         if (idx !== undefined) {
           const existing = products[idx];
-          const tierMap = new Map<number, number>();
-          for (const t of existing.tiers) tierMap.set(t.quantity, t.costPrice);
-          for (const r of rows) tierMap.set(r.quantity, r.costPrice);
+          const tierMap = new Map<string, Product['tiers'][number]>();
+          const makeTierKey = (t: {
+            quantity: number;
+            colors?: string;
+            paper?: string;
+            finishing?: string;
+            size?: string;
+            label?: string;
+          }) =>
+            [
+              t.quantity,
+              normAttr(t.colors),
+              normAttr(t.paper),
+              normAttr(t.finishing),
+              normAttr(t.size),
+              normAttr(t.label),
+            ].join('|');
 
-          const mergedTiers = Array.from(tierMap.entries())
-            .map(([quantity, costPrice]) => ({ quantity, costPrice }))
-            .sort((a, b) => a.quantity - b.quantity);
+          for (const t of existing.tiers) {
+            tierMap.set(makeTierKey(t), t);
+          }
+          for (const r of rows) {
+            const incomingKey = makeTierKey({
+              quantity: r.quantity,
+              colors: r.colors,
+              paper: r.paper,
+              finishing: r.finishing,
+              size: r.size,
+            });
+            const exactExisting = tierMap.get(incomingKey);
+            if (exactExisting) {
+              tierMap.set(incomingKey, { ...exactExisting, costPrice: r.costPrice });
+              continue;
+            }
+            const qtyOnlyExisting = tierMap.get(makeTierKey({ quantity: r.quantity }));
+            if (qtyOnlyExisting && !qtyOnlyExisting.colors && !qtyOnlyExisting.paper && !qtyOnlyExisting.finishing) {
+              tierMap.set(makeTierKey({ quantity: r.quantity }), {
+                ...qtyOnlyExisting,
+                costPrice: r.costPrice,
+              });
+              continue;
+            }
+            tierMap.set(incomingKey, {
+              id: `tier-${crypto.randomUUID().slice(0, 8)}`,
+              quantity: r.quantity,
+              costPrice: r.costPrice,
+              colors: r.colors,
+              paper: r.paper,
+              finishing: r.finishing,
+              size: r.size,
+              productionDays: r.productionDays,
+            });
+          }
+
+          const mergedTiers = Array.from(tierMap.values()).sort(
+            (a, b) => a.quantity - b.quantity || a.costPrice - b.costPrice
+          );
 
           products[idx] = {
             ...existing,
@@ -1009,7 +1162,13 @@ async function startServer() {
       deliveryAddress?: string;
       paymentMethod?: string;
       productId?: string;
+      tierId?: string;
       quantity?: number;
+      colors?: string;
+      finishing?: string;
+      paper?: string;
+      size?: string;
+      label?: string;
       notes?: string;
     };
 
@@ -1019,7 +1178,14 @@ async function startServer() {
       res.status(400).json({ error: 'Selecione um produto válido.' });
       return;
     }
-    const tier = findBestTier(product, Number(body.quantity) || 1);
+    const tier = findBestTier(product, Number(body.quantity) || 1, {
+      tierId: body.tierId,
+      colors: body.colors,
+      finishing: body.finishing,
+      paper: body.paper,
+      size: body.size,
+      label: body.label,
+    });
     if (!tier) {
       res.status(400).json({ error: 'Produto sem tiragens cadastradas.' });
       return;
@@ -1033,6 +1199,7 @@ async function startServer() {
         : 0;
     const total = Math.round((salePrice + deliveryFee) * 100) / 100;
     const nowIso = new Date().toISOString();
+    const variationLabel = formatTierVariationLabel(tier) || undefined;
 
     const order: Order = {
       id: `ord-${crypto.randomUUID().slice(0, 8)}`,
@@ -1045,12 +1212,13 @@ async function startServer() {
       items: [
         {
           productId: product.id,
-          sku: product.sku,
+          sku: tier.sku || product.sku,
           name: product.name,
           quantity: tier.quantity,
           costPrice: tier.costPrice,
           unitTotalPrice: salePrice,
           artworkNote: String(body.notes || '').trim(),
+          variationLabel,
         },
       ],
       subtotal: salePrice,

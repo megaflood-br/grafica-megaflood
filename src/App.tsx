@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import type {
   AdminStatus,
@@ -19,8 +19,15 @@ interface ToastState {
   type: 'success' | 'error';
 }
 
+function isAdminPath(pathname = window.location.pathname): boolean {
+  const normalized = pathname.replace(/\/+$/, '').toLowerCase();
+  return normalized === '/admin';
+}
+
 export default function App() {
-  const [view, setView] = useState<'store' | 'admin'>('store');
+  const [view, setView] = useState<'store' | 'admin'>(() =>
+    typeof window !== 'undefined' && isAdminPath() ? 'admin' : 'store'
+  );
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogProducts, setCatalogProducts] = useState<PublicProduct[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
@@ -44,6 +51,10 @@ export default function App() {
 
   // Admin auth (token strictly held in React memory, never in localStorage)
   const [adminToken, setAdminToken] = useState<string>('');
+  const adminTokenRef = useRef<string>('');
+  useEffect(() => {
+    adminTokenRef.current = adminToken;
+  }, [adminToken]);
   const [adminStatus, setAdminStatus] = useState<AdminStatus>({ mode: 'unclaimed', authenticated: false });
   const [adminData, setAdminData] = useState<AppData | null>(null);
   const [evolutionStatus, setEvolutionStatus] = useState<EvolutionStatusInfo>({
@@ -155,28 +166,49 @@ export default function App() {
     [showToast]
   );
 
-  const openAdminView = useCallback(async () => {
-    setView('admin');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    try {
-      const res = await fetch('/api/admin/status', {
-        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : undefined,
-      });
-      const json = (await res.json()) as AdminStatus;
-      setAdminStatus(json);
-      if (json.authenticated && adminToken) {
-        await fetchAdminBootstrap(adminToken);
+  const checkAdminStatus = useCallback(
+    async (token: string) => {
+      try {
+        const res = await fetch('/api/admin/status', {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+        const json = (await res.json()) as AdminStatus;
+        setAdminStatus(json);
+        if (json.authenticated && token) {
+          await fetchAdminBootstrap(token);
+        }
+      } catch {
+        showToast('Erro ao verificar status administrativo.', 'error');
       }
-    } catch {
-      showToast('Erro ao verificar status administrativo.', 'error');
-    }
-  }, [adminToken, fetchAdminBootstrap, showToast]);
+    },
+    [fetchAdminBootstrap, showToast]
+  );
 
   useEffect(() => {
     fetchPublicCatalog();
   }, [fetchPublicCatalog]);
 
+  useEffect(() => {
+    if (isAdminPath()) {
+      void checkAdminStatus(adminTokenRef.current);
+    }
+    const handlePopState = () => {
+      if (isAdminPath()) {
+        setView('admin');
+        void checkAdminStatus(adminTokenRef.current);
+      } else {
+        setView('store');
+        void fetchPublicCatalog();
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [checkAdminStatus, fetchPublicCatalog]);
+
   function handleBackToStore() {
+    if (typeof window !== 'undefined' && isAdminPath()) {
+      window.history.pushState({}, '', '/');
+    }
     setView('store');
     fetchPublicCatalog();
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -189,6 +221,9 @@ export default function App() {
   }
 
   function handleLogout() {
+    if (typeof window !== 'undefined' && isAdminPath()) {
+      window.history.pushState({}, '', '/');
+    }
     setAdminToken('');
     setAdminData(null);
     setAdminStatus((prev) => ({ ...prev, authenticated: false }));
@@ -243,7 +278,6 @@ export default function App() {
           onAddToCart={(item) => setCart((prev) => [...prev, item])}
           onRemoveFromCart={(key) => setCart((prev) => prev.filter((it) => it.key !== key))}
           onClearCart={() => setCart([])}
-          onOpenAdmin={openAdminView}
           onOpenWhatsApp={(prompt) => {
             setWaInitialPrompt(prompt);
             setWaOpen(true);

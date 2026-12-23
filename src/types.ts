@@ -35,8 +35,16 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
 };
 
 export interface PriceTier {
+  id?: string;
   quantity: number;
   costPrice: number; // Preço de custo FuturaIM
+  colors?: string; // Ex: "4x0 (Só Frente)", "4x4 (Frente e Verso)"
+  finishing?: string; // Ex: "Verniz UV Total Frente", "Laminação Fosca"
+  paper?: string; // Ex: "Couché 300g", "Couché 250g"
+  size?: string; // Ex: "88x48mm", "90x50mm"
+  productionDays?: string; // Ex: "2 dias úteis"
+  label?: string; // Rótulo extra opcional (ex: "Canto arredondado")
+  sku?: string; // SKU específico da variação (opcional)
 }
 
 export interface ProductSpecs {
@@ -156,6 +164,7 @@ export interface OrderItem {
   costPrice: number;
   unitTotalPrice: number; // Preço total da tiragem vendida ao cliente
   artworkNote: string;
+  variationLabel?: string;
 }
 
 export type DeliveryMethod = 'retirada' | 'entrega';
@@ -193,6 +202,7 @@ export interface Order {
 export interface CartItem {
   key: string;
   productId: string;
+  tierId?: string;
   sku: string;
   name: string;
   category: ProductCategory;
@@ -202,6 +212,11 @@ export interface CartItem {
   salePrice: number;
   artworkNote: string;
   finishing: string;
+  colors?: string;
+  paper?: string;
+  size?: string;
+  label?: string;
+  variationLabel?: string;
 }
 
 export interface CsvImportRecord {

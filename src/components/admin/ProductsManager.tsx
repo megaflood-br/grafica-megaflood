@@ -10,12 +10,15 @@ import {
   Upload,
   Loader2,
   ExternalLink,
+  Copy,
 } from 'lucide-react';
 import type { MarginSettings, PriceTier, Product, ProductCategory } from '../../types';
 import { PRODUCT_CATEGORIES } from '../../types';
 import {
+  COMMON_COLOR_OPTIONS,
   calculateSalePrice,
   formatBRL,
+  getDistinctTierLabelsForProduct,
   getEffectiveMarginPercent,
   getProductStartingPrice,
 } from '../../lib/pricing';
@@ -367,6 +370,61 @@ export function ProductsManager({
     });
   }
 
+  function duplicateTier(idx: number) {
+    setEditing((prev) => {
+      if (!prev) return prev;
+      const source = prev.tiers[idx];
+      if (!source) return prev;
+      const copy: PriceTier = {
+        ...source,
+        id: undefined,
+      };
+      const next = [...prev.tiers];
+      next.splice(idx + 1, 0, copy);
+      return { ...prev, tiers: next };
+    });
+  }
+
+  function handleQuickGenerateSides() {
+    setEditing((prev) => {
+      if (!prev || prev.tiers.length === 0) return prev;
+      const frontLabel = '4x0 (Só Frente)';
+      const duplexLabel = '4x4 (Frente e Verso)';
+      const baseTiers = prev.tiers.filter((t) => !(t.colors || '').toLowerCase().includes('4x4'));
+      const source = baseTiers.length > 0 ? baseTiers : prev.tiers;
+      const fronts = source.map((t) => ({
+        ...t,
+        colors: t.colors?.trim() ? t.colors : frontLabel,
+      }));
+      const existingDuplexKeys = new Set(
+        prev.tiers
+          .filter((t) => (t.colors || '').toLowerCase().includes('4x4'))
+          .map((t) => `${t.quantity}|${(t.paper || '').toLowerCase()}|${(t.finishing || '').toLowerCase()}|${(t.size || '').toLowerCase()}|${(t.label || '').toLowerCase()}`)
+      );
+      const duplexes: PriceTier[] = [];
+      for (const t of source) {
+        const key = `${t.quantity}|${(t.paper || '').toLowerCase()}|${(t.finishing || '').toLowerCase()}|${(t.size || '').toLowerCase()}|${(t.label || '').toLowerCase()}`;
+        if (!existingDuplexKeys.has(key)) {
+          duplexes.push({
+            ...t,
+            id: undefined,
+            colors: duplexLabel,
+            costPrice: Math.round(t.costPrice * 1.2 * 100) / 100,
+          });
+        }
+      }
+      if (duplexes.length === 0) {
+        onToast('As opções 4x0 e 4x4 já estão cadastradas.');
+        return prev;
+      }
+      onToast(`${duplexes.length} variação(ões) 4x4 (Frente e Verso) adicionada(s). Confira e ajuste os preços.`);
+      return {
+        ...prev,
+        tiers: [...fronts, ...duplexes].sort((a, b) => a.quantity - b.quantity),
+      };
+    });
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -578,7 +636,13 @@ export function ProductsManager({
                               ? 'sem tiragem'
                               : p.tiers.length === 1
                                 ? `${p.tiers[0].quantity.toLocaleString('pt-BR')} un`
-                                : `${p.tiers.length} faixas (${Math.min(...p.tiers.map((t) => t.quantity)).toLocaleString('pt-BR')}–${Math.max(...p.tiers.map((t) => t.quantity)).toLocaleString('pt-BR')} un)`}
+                                : `${p.tiers.length} opções (${Math.min(...p.tiers.map((t) => t.quantity)).toLocaleString('pt-BR')}–${Math.max(...p.tiers.map((t) => t.quantity)).toLocaleString('pt-BR')} un)`}
+                            {(() => {
+                              const sideLabels = getDistinctTierLabelsForProduct(p.tiers, 'colors', p.specs);
+                              if (sideLabels.length < 2) return null;
+                              const short = sideLabels.map((s) => s.split(' (')[0]).join(' / ');
+                              return ` · ${short}`;
+                            })()}
                           </p>
                         </div>
                       </div>
@@ -916,33 +980,59 @@ export function ProductsManager({
                 </div>
               </div>
 
-              {/* Tiers Table */}
-              <div className="pt-4 border-t border-slate-200">
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className="text-xs font-bold text-[#0B2D5B]">Tabela de Tiragens e Custos FuturaIM</h4>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setEditing({
-                        ...editing,
-                        tiers: [
-                          ...editing.tiers,
-                          {
-                            quantity: (editing.tiers[editing.tiers.length - 1]?.quantity || 500) * 2,
-                            costPrice: Math.round(
-                              (editing.tiers[editing.tiers.length - 1]?.costPrice || 50) * 1.6
-                            ),
-                          },
-                        ],
-                      })
-                    }
-                    className="text-xs font-semibold text-[#1351B4] hover:underline"
-                  >
-                    + Adicionar faixa
-                  </button>
+              {/* Variations & Pricing Table */}
+              <div className="pt-4 border-t border-slate-200 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-[#0B2D5B]">
+                      Variações, Tiragens e Preços (FuturaIM)
+                    </h4>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Cadastre cada combinação (ex: 4x0 Só Frente vs 4x4 Frente e Verso, papel, acabamento, tamanho e quantidade) com seu próprio custo. Campos opcionais usam a ficha técnica acima se ficarem em branco.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleQuickGenerateSides}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-[#0B2D5B] whitespace-nowrap"
+                    >
+                      + Gerar 4x0 e 4x4
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const last = editing.tiers[editing.tiers.length - 1];
+                        setEditing({
+                          ...editing,
+                          tiers: [
+                            ...editing.tiers,
+                            {
+                              quantity: (last?.quantity || 500) * 2,
+                              costPrice: Math.round(((last?.costPrice || 50) * 1.6) * 100) / 100,
+                              colors: last?.colors || '',
+                              paper: last?.paper || '',
+                              finishing: last?.finishing || '',
+                              size: last?.size || '',
+                              label: last?.label || '',
+                            },
+                          ],
+                        });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#1351B4] hover:bg-[#0F4296] text-[11px] font-semibold text-white whitespace-nowrap"
+                    >
+                      + Adicionar opção
+                    </button>
+                  </div>
                 </div>
 
-                <div className="space-y-2">
+                <datalist id="print-colors-options">
+                  {COMMON_COLOR_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt} />
+                  ))}
+                </datalist>
+
+                <div className="space-y-2.5">
                   {editing.tiers.map((t, idx) => {
                     const effectiveMargin = getEffectiveMarginPercent(editing, margins);
                     const salePreview = calculateSalePrice(
@@ -952,47 +1042,147 @@ export function ProductsManager({
                       margins.roundingMode
                     );
                     return (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                        <div className="col-span-3">
-                          <input
-                            type="number"
-                            min={1}
-                            value={t.quantity}
-                            onChange={(e) => updateTier(idx, { quantity: Number(e.target.value) })}
-                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs tabular-nums"
-                            placeholder="Tiragem"
-                          />
-                        </div>
-                        <div className="col-span-4">
-                          <input
-                            type="number"
-                            min={0.01}
-                            step={0.01}
-                            value={t.costPrice}
-                            onChange={(e) => updateTier(idx, { costPrice: Number(e.target.value) })}
-                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs tabular-nums"
-                            placeholder="Custo FuturaIM (R$)"
-                          />
-                        </div>
-                        <div className="col-span-4 text-xs text-slate-600 tabular-nums">
-                          Venda: <strong className="text-[#FF5A1F]">{formatBRL(salePreview)}</strong> (+{effectiveMargin}%)
-                        </div>
-                        <div className="col-span-1 text-right">
-                          {editing.tiers.length > 1 && (
+                      <div
+                        key={t.id || `tier-row-${idx}`}
+                        className="bg-[#F6F8FB] border border-slate-200 rounded-lg p-3 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                              Quantidade
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              required
+                              value={t.quantity}
+                              onChange={(e) => updateTier(idx, { quantity: Number(e.target.value) })}
+                              className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs tabular-nums"
+                              placeholder="1000"
+                            />
+                          </div>
+                          <div className="sm:col-span-4">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                              Impressão / Lados
+                            </label>
+                            <input
+                              type="text"
+                              list="print-colors-options"
+                              value={t.colors || ''}
+                              onChange={(e) => updateTier(idx, { colors: e.target.value })}
+                              className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                              placeholder={editing.specs.colors || 'Ex: 4x0 (Só Frente)'}
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                              Custo (R$)
+                            </label>
+                            <input
+                              type="number"
+                              min={0.01}
+                              step={0.01}
+                              required
+                              value={t.costPrice}
+                              onChange={(e) => updateTier(idx, { costPrice: Number(e.target.value) })}
+                              className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs tabular-nums"
+                              placeholder="0,00"
+                            />
+                          </div>
+                          <div className="sm:col-span-3 text-xs text-slate-600 tabular-nums pb-1.5">
+                            Venda: <strong className="text-[#FF5A1F]">{formatBRL(salePreview)}</strong>{' '}
+                            <span className="text-[11px] text-slate-500">(+{effectiveMargin}%)</span>
+                          </div>
+                          <div className="sm:col-span-1 flex items-center justify-end gap-1 pb-1">
                             <button
                               type="button"
-                              onClick={() =>
-                                setEditing({
-                                  ...editing,
-                                  tiers: editing.tiers.filter((_, i) => i !== idx),
-                                })
-                              }
-                              className="p-1 text-slate-400 hover:text-red-600"
-                              aria-label="Remover faixa"
+                              onClick={() => duplicateTier(idx)}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-[#1351B4] hover:bg-white"
+                              title="Duplicar variação"
+                              aria-label="Duplicar variação"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Copy className="w-3.5 h-3.5" />
                             </button>
-                          )}
+                            {editing.tiers.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditing({
+                                    ...editing,
+                                    tiers: editing.tiers.filter((_, i) => i !== idx),
+                                  })
+                                }
+                                className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-white"
+                                title="Remover variação"
+                                aria-label="Remover variação"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                          <div>
+                            <label className="block text-[10px] text-slate-500 mb-0.5">
+                              Papel / Material
+                            </label>
+                            <input
+                              type="text"
+                              value={t.paper || ''}
+                              onChange={(e) => updateTier(idx, { paper: e.target.value })}
+                              className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px]"
+                              placeholder={editing.specs.paper || 'Padrão'}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-500 mb-0.5">
+                              Acabamento
+                            </label>
+                            <input
+                              type="text"
+                              value={t.finishing || ''}
+                              onChange={(e) => updateTier(idx, { finishing: e.target.value })}
+                              className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px]"
+                              placeholder={editing.specs.finishing || 'Padrão'}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-500 mb-0.5">
+                              Tamanho
+                            </label>
+                            <input
+                              type="text"
+                              value={t.size || ''}
+                              onChange={(e) => updateTier(idx, { size: e.target.value })}
+                              className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px]"
+                              placeholder={editing.specs.size || 'Padrão'}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-500 mb-0.5">
+                              Opção extra
+                            </label>
+                            <input
+                              type="text"
+                              value={t.label || ''}
+                              onChange={(e) => updateTier(idx, { label: e.target.value })}
+                              className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px]"
+                              placeholder="Ex: Canto redondo"
+                            />
+                          </div>
+                          <div className="col-span-2 sm:col-span-1">
+                            <label className="block text-[10px] text-slate-500 mb-0.5">
+                              SKU variação
+                            </label>
+                            <input
+                              type="text"
+                              value={t.sku || ''}
+                              onChange={(e) => updateTier(idx, { sku: e.target.value.toUpperCase() })}
+                              className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-[11px] font-mono uppercase"
+                              placeholder={editing.sku || 'Opcional'}
+                            />
+                          </div>
                         </div>
                       </div>
                     );
