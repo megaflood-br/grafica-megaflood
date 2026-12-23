@@ -8,6 +8,7 @@ import type {
   StoreSettings,
 } from './types';
 import { Storefront, type PublicProduct } from './components/Storefront';
+import { MaintenancePage } from './components/MaintenancePage';
 import { WhatsAppWidget } from './components/WhatsAppWidget';
 import { AdminAuthGate } from './components/AdminAuthGate';
 import { AdminDashboard } from './components/admin/AdminDashboard';
@@ -270,6 +271,14 @@ export default function App() {
             onToast={showToast}
           />
         ) : null
+      ) : storeSettings.maintenanceMode ? (
+        <MaintenancePage
+          settings={storeSettings}
+          onOpenWhatsApp={(prompt) => {
+            setWaInitialPrompt(prompt);
+            setWaOpen(true);
+          }}
+        />
       ) : (
         <Storefront
           products={catalogProducts}

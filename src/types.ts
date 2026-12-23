@@ -154,6 +154,11 @@ export interface StoreSettings {
   footerText?: string;
   trustBadges?: TrustBadge[];
   categoryIcons?: Partial<Record<ProductCategory, string>>;
+  // Maintenance mode
+  maintenanceMode?: boolean;
+  maintenanceTitle?: string;
+  maintenanceMessage?: string;
+  maintenanceEta?: string;
 }
 
 export interface OrderItem {

@@ -10,6 +10,7 @@ import {
   Store,
   RotateCcw,
   X,
+  Wrench,
 } from 'lucide-react';
 import type {
   PaymentMethod,
@@ -86,9 +87,16 @@ export function StoreSettingsManager({
     storeTags: Array.isArray(settings.storeTags) ? settings.storeTags : [],
     trustBadges: getDefaultTrustBadges(settings),
     categoryIcons: settings.categoryIcons || {},
+    maintenanceMode: Boolean(settings.maintenanceMode),
+    maintenanceTitle: settings.maintenanceTitle ?? 'Estamos em manutenção',
+    maintenanceMessage:
+      settings.maintenanceMessage ??
+      'Estamos atualizando nosso catálogo e sistema para atender você ainda melhor. Voltamos em breve!',
+    maintenanceEta: settings.maintenanceEta ?? '',
   }));
   const [newTagInput, setNewTagInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [togglingMaintenance, setTogglingMaintenance] = useState(false);
 
   function updatePayment(idx: number, patch: Partial<PaymentMethod>) {
     const next = [...draft.paymentMethods];
@@ -189,6 +197,38 @@ export function StoreSettingsManager({
     setDraft({ ...draft, trustBadges: next });
   }
 
+  async function handleToggleMaintenanceNow() {
+    const nextEnabled = !draft.maintenanceMode;
+    setTogglingMaintenance(true);
+    try {
+      const payload: StoreSettings = { ...draft, maintenanceMode: nextEnabled };
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as { settings?: StoreSettings; error?: string };
+      if (!res.ok || !json.settings) {
+        onToast(json.error || 'Erro ao alterar modo manutenção.', 'error');
+        return;
+      }
+      setDraft((prev) => ({ ...prev, maintenanceMode: Boolean(json.settings!.maintenanceMode) }));
+      onSettingsUpdated(json.settings);
+      onToast(
+        nextEnabled
+          ? 'Modo manutenção ativado! A vitrine está oculta para visitantes.'
+          : 'Modo manutenção desativado! O site voltou ao ar.'
+      );
+    } catch {
+      onToast('Erro de conexão ao alterar modo manutenção.', 'error');
+    } finally {
+      setTogglingMaintenance(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -232,6 +272,90 @@ export function StoreSettingsManager({
           {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
           Salvar alterações
         </button>
+      </div>
+
+      {/* Maintenance Mode Card */}
+      <div
+        className={`rounded-xl border p-5 space-y-4 transition-colors ${
+          draft.maintenanceMode
+            ? 'bg-amber-50 border-amber-300'
+            : 'bg-white border-slate-200'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
+                draft.maintenanceMode ? 'bg-amber-200/70 text-amber-800' : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              <Wrench className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-[#0B2D5B]">Modo Manutenção</h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {draft.maintenanceMode
+                  ? 'Ativo agora: visitantes veem a tela de manutenção e novos pedidos no site ficam pausados. O painel /admin continua acessível.'
+                  : 'Quando ativado, oculta a vitrine para visitantes e exibe uma página personalizada de aviso. O painel /admin continua funcionando normalmente.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={togglingMaintenance}
+            onClick={() => void handleToggleMaintenanceNow()}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-2 transition-colors disabled:opacity-60 ${
+              draft.maintenanceMode
+                ? 'bg-[#16A34A] hover:bg-[#15803D] text-white'
+                : 'bg-amber-600 hover:bg-amber-700 text-white'
+            }`}
+          >
+            {togglingMaintenance && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {draft.maintenanceMode ? 'Colocar site no ar' : 'Ativar manutenção'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-slate-200/70">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+              Título da página
+            </label>
+            <input
+              type="text"
+              maxLength={100}
+              value={draft.maintenanceTitle || ''}
+              onChange={(e) => setDraft({ ...draft, maintenanceTitle: e.target.value })}
+              placeholder="Estamos em manutenção"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+              Previsão de retorno (opcional)
+            </label>
+            <input
+              type="text"
+              maxLength={80}
+              value={draft.maintenanceEta || ''}
+              onChange={(e) => setDraft({ ...draft, maintenanceEta: e.target.value })}
+              placeholder="Ex: Voltamos hoje às 18h"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+              Mensagem para visitantes
+            </label>
+            <input
+              type="text"
+              maxLength={400}
+              value={draft.maintenanceMessage || ''}
+              onChange={(e) => setDraft({ ...draft, maintenanceMessage: e.target.value })}
+              placeholder="Estamos realizando melhorias. Voltamos em breve!"
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs"
+            />
+          </div>
+        </div>
       </div>
 
       {/* Tabs */}

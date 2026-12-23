@@ -64,6 +64,14 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
 }
 
 function sanitizePublicCatalog(data: AppData) {
+  if (data.settings.maintenanceMode) {
+    return {
+      products: [],
+      settings: data.settings,
+      assistantName: data.whatsappConfig.assistantName,
+      greetingMessage: data.whatsappConfig.greetingMessage,
+    };
+  }
   const products = data.products
     .filter((p) => p.active)
     .map((p) => ({
@@ -444,6 +452,13 @@ async function startServer() {
 
   app.post('/api/public/orders', async (req, res) => {
     try {
+      const currentSettings = getData().settings;
+      if (currentSettings.maintenanceMode) {
+        res.status(503).json({
+          error: 'O site está em manutenção no momento. Fale conosco pelo WhatsApp para fechar seu pedido.',
+        });
+        return;
+      }
       const body = req.body as {
         customerName?: string;
         customerPhone?: string;
@@ -1434,6 +1449,22 @@ async function startServer() {
                 ])
               )
             : curr.settings.categoryIcons,
+        maintenanceMode:
+          body.maintenanceMode !== undefined
+            ? Boolean(body.maintenanceMode)
+            : Boolean(curr.settings.maintenanceMode),
+        maintenanceTitle:
+          body.maintenanceTitle !== undefined
+            ? String(body.maintenanceTitle).trim().slice(0, 100)
+            : curr.settings.maintenanceTitle,
+        maintenanceMessage:
+          body.maintenanceMessage !== undefined
+            ? String(body.maintenanceMessage).trim().slice(0, 400)
+            : curr.settings.maintenanceMessage,
+        maintenanceEta:
+          body.maintenanceEta !== undefined
+            ? String(body.maintenanceEta).trim().slice(0, 80)
+            : curr.settings.maintenanceEta,
       },
     }));
     res.json({ settings: next.settings });

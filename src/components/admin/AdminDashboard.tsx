@@ -10,6 +10,7 @@ import {
   LogOut,
   Menu,
   X,
+  Wrench,
 } from 'lucide-react';
 import type { AppData, EvolutionStatusInfo } from '../../types';
 import { OverviewReports } from './OverviewReports';
@@ -167,6 +168,26 @@ export function AdminDashboard({
             Abrir loja
           </button>
         </header>
+
+        {data.settings.maintenanceMode && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 no-print">
+            <div className="inline-flex items-center gap-2 font-medium">
+              <Wrench className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>
+                <strong>Modo manutenção ativo:</strong> a vitrine pública está temporariamente oculta para os clientes.
+              </span>
+            </div>
+            {tab !== 'settings' && (
+              <button
+                type="button"
+                onClick={() => setTab('settings')}
+                className="font-semibold text-amber-900 underline underline-offset-2 hover:text-amber-950 whitespace-nowrap"
+              >
+                Gerenciar em Configurações
+              </button>
+            )}
+          </div>
+        )}
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
           {tab === 'overview' && (
